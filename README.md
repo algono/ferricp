@@ -22,9 +22,12 @@ archives contain both executables at their root.
    `git push origin vX.Y.Z`. The release workflow publishes the Windows ZIP
    and its SHA-256 file.
 
-#### Updating your Scoop bucket
+### Updating your Scoop bucket
 
 If you maintain a Scoop bucket (e.g. `scoop-algono` in my case), do the following:
+
+> [!IMPORTANT]
+> Wait until the release workflow has completed before updating your bucket. The workflow will publish a new ZIP and SHA-256 file on the Releases page of this repository.
 
 1. **Only if you haven't already**, add `ferricp.json` to your bucket repository in `bucket/ferricp.json`.
 2. Trigger the Excavate workflow to update `version`, `url`, and `hash` in `bucket/ferricp.json` automatically.
