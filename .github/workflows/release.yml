@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Package release
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $archive = "ferricp-$version-windows-x86_64.zip"
+          Compress-Archive -Path target\release\ferricp.exe, target\release\fcp.exe, LICENSE-MIT, LICENSE-APACHE -DestinationPath $archive
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          Set-Content -Path "$archive.sha256" -Value $hash -Encoding ascii -NoNewline
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $archive = "ferricp-$version-windows-x86_64.zip"
+          gh release create $env:GITHUB_REF_NAME $archive "$archive.sha256" --verify-tag --title $env:GITHUB_REF_NAME --generate-notes

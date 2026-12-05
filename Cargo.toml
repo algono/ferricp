@@ -1,6 +1,9 @@
 [package]
 name = "ferricp"
 version = "0.1.0"
+description = "Learn and repeat file copies to local and network destinations"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/algono/ferricp"
 edition = "2024"
 rust-version = "1.89"
 

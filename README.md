@@ -10,9 +10,24 @@ Rust 1.89 or newer is required.
 cargo install --path .
 ```
 
-Both `ferricp` and `fcp` are installed. For Scoop, customize the version,
-release URL, and SHA-256 hash in the `ferricp.json` template, then add it to
-your bucket. The release archive must contain both executables at its root.
+Both `ferricp` and `fcp` are installed. The Scoop manifest starts with a
+placeholder version and hash; Excavate updates it after a release. Release
+archives contain both executables at their root.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml`, update `Cargo.lock` with `cargo check`, and
+   commit both files.
+2. Push a matching tag, for example `git tag vX.Y.Z` followed by
+   `git push origin vX.Y.Z`. The release workflow publishes the Windows ZIP
+   and its SHA-256 file.
+
+#### Updating your Scoop bucket
+
+If you maintain a Scoop bucket (e.g. `scoop-algono` in my case), do the following:
+
+1. **Only if you haven't already**, add `ferricp.json` to your bucket repository in `bucket/ferricp.json`.
+2. Trigger the Excavate workflow to update `version`, `url`, and `hash` in `bucket/ferricp.json` automatically.
 
 ## Usage
 
