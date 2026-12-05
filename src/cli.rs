@@ -1,0 +1,117 @@
+use crate::config::NormalizerConfig;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "ferricp",
+    version,
+    about = "Learn and repeat file copies to local and network destinations",
+    args_conflicts_with_subcommands = true
+)]
+pub struct Cli {
+    #[command(flatten)]
+    pub send: SendArgs,
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Clone, Args)]
+pub struct NormalizationArgs {
+    /// Use an exact project key instead of deriving one from the filename.
+    #[arg(long)]
+    pub key: Option<String>,
+    #[arg(long, conflicts_with = "no_strip_dates")]
+    pub strip_dates: bool,
+    #[arg(long, conflicts_with = "strip_dates")]
+    pub no_strip_dates: bool,
+    #[arg(long, conflicts_with = "no_strip_semver")]
+    pub strip_semver: bool,
+    #[arg(long, conflicts_with = "strip_semver")]
+    pub no_strip_semver: bool,
+    #[arg(long, conflicts_with = "no_strip_duplicates")]
+    pub strip_duplicates: bool,
+    #[arg(long, conflicts_with = "strip_duplicates")]
+    pub no_strip_duplicates: bool,
+    #[arg(long, conflicts_with = "no_strip_git_hashes")]
+    pub strip_git_hashes: bool,
+    #[arg(long, conflicts_with = "strip_git_hashes")]
+    pub no_strip_git_hashes: bool,
+}
+
+impl NormalizationArgs {
+    pub fn apply(&self, mut config: NormalizerConfig) -> NormalizerConfig {
+        fn choose(on: bool, off: bool) -> Option<bool> {
+            if on {
+                Some(true)
+            } else if off {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        if let Some(value) = choose(self.strip_dates, self.no_strip_dates) {
+            config.strip_dates = value;
+        }
+        if let Some(value) = choose(self.strip_semver, self.no_strip_semver) {
+            config.strip_semver = value;
+        }
+        if let Some(value) = choose(self.strip_duplicates, self.no_strip_duplicates) {
+            config.strip_duplicates = value;
+        }
+        if let Some(value) = choose(self.strip_git_hashes, self.no_strip_git_hashes) {
+            config.strip_git_hashes = value;
+        }
+        config
+    }
+}
+
+#[derive(Args)]
+pub struct SendArgs {
+    /// File to distribute; omit to read paths from standard input.
+    pub file: Option<PathBuf>,
+    /// Add a destination directory (repeatable).
+    #[arg(short, long, value_name = "DIR", num_args = 1..)]
+    pub to: Vec<PathBuf>,
+    #[command(flatten)]
+    pub normalization: NormalizationArgs,
+    #[arg(long, hide = true)]
+    pub pause_on_exit: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Language {
+    En,
+    Es,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Distribute a file to remembered destinations.
+    Send(SendArgs),
+    /// Copy files from the Windows clipboard and remember the destination.
+    PasteRemember {
+        target_dir: PathBuf,
+        #[command(flatten)]
+        normalization: NormalizationArgs,
+        #[arg(long, hide = true)]
+        pause_on_exit: bool,
+    },
+    /// List learned routes and their availability.
+    List { key: Option<String> },
+    /// Forget a project or one of its destinations.
+    Forget {
+        key: String,
+        #[arg(long, value_name = "DIR")]
+        target: Option<PathBuf>,
+    },
+    /// Install Windows Explorer context-menu entries for the current user.
+    InstallMenu {
+        #[arg(long)]
+        classic_win11: bool,
+        #[arg(long, value_enum)]
+        lang: Option<Language>,
+    },
+    /// Remove Windows Explorer context-menu entries.
+    UninstallMenu,
+}

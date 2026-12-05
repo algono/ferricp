@@ -1,0 +1,26 @@
+{
+    "version": "VERSION",
+    "description": "Learn and repeat file copies to local and network destinations",
+    "homepage": "https://github.com/algono/ferricp",
+    "license": "REPLACE_WITH_LICENSE",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/algono/ferricp/releases/download/vVERSION/ferricp-VERSION-windows-x86_64.zip",
+            "hash": "REPLACE_WITH_SHA256"
+        }
+    },
+    "bin": [
+        "ferricp.exe",
+        "fcp.exe"
+    ],
+    "checkver": {
+        "github": "https://github.com/algono/ferricp"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/algono/ferricp/releases/download/v$version/ferricp-$version-windows-x86_64.zip"
+            }
+        }
+    }
+}
