@@ -174,9 +174,10 @@ pub fn copy(source: &Path, target: &Path) -> Result<CopyOutcome> {
         };
         progress.set_style(
             ProgressStyle::with_template(
-                "{msg} {bytes_per_sec} {percent}% {bytes}/{total_bytes} ETA {eta}",
+                "{msg} [{bar:25.cyan/blue}] {percent}% ({bytes}/{total_bytes}) {bytes_per_sec} ETA {eta}",
             )
-            .expect("valid progress template"),
+            .expect("valid progress template")
+            .progress_chars("=>-"),
         );
         progress.set_message(destination.display().to_string());
         let copied = copy_chunks(&mut input, &mut output, &progress);
