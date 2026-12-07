@@ -1,5 +1,7 @@
 use crate::config::NormalizerConfig;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+#[cfg(windows)]
+use clap::ValueEnum;
+use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
