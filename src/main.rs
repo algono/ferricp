@@ -27,6 +27,7 @@ fn main() {
     let pause = match &cli.command {
         None => cli.send.pause_on_exit,
         Some(Commands::Send(args)) => args.pause_on_exit,
+        #[cfg(windows)]
         Some(Commands::PasteRemember { pause_on_exit, .. }) => *pause_on_exit,
         _ => false,
     };
@@ -57,6 +58,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
     match cli.command {
         None => send(cli.send, &config.normalizer, &store, status),
         Some(Commands::Send(args)) => send(args, &config.normalizer, &store, status),
+        #[cfg(windows)]
         Some(Commands::PasteRemember {
             target_dir,
             normalization,
@@ -104,10 +106,12 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             })?;
             Ok(())
         }
+        #[cfg(windows)]
         Some(Commands::InstallMenu {
             classic_win11,
             lang,
         }) => platform::install_menu(classic_win11, lang),
+        #[cfg(windows)]
         Some(Commands::UninstallMenu) => platform::uninstall_menu(),
     }
 }
@@ -192,8 +196,13 @@ fn send_one(
         })?
     };
     if targets.is_empty() {
+        #[cfg(windows)]
         eprintln!(
             "[NO ROUTES] No destinations for '{key}'. Add one with --to <DIR> or use paste-remember on Windows."
+        );
+        #[cfg(not(windows))]
+        eprintln!(
+            "[NO ROUTES] No destinations for '{key}'. Add one with --to <DIR>."
         );
         status.warnings = true;
     }

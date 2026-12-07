@@ -79,6 +79,7 @@ pub struct SendArgs {
     pub pause_on_exit: bool,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Language {
     En,
@@ -89,6 +90,7 @@ pub enum Language {
 pub enum Commands {
     /// Distribute a file to remembered destinations.
     Send(SendArgs),
+    #[cfg(windows)]
     /// Copy files from the Windows clipboard and remember the destination.
     PasteRemember {
         target_dir: PathBuf,
@@ -105,6 +107,7 @@ pub enum Commands {
         #[arg(long, value_name = "DIR")]
         target: Option<PathBuf>,
     },
+    #[cfg(windows)]
     /// Install Windows Explorer context-menu entries for the current user.
     InstallMenu {
         #[arg(long)]
@@ -112,6 +115,7 @@ pub enum Commands {
         #[arg(long, value_enum)]
         lang: Option<Language>,
     },
+    #[cfg(windows)]
     /// Remove Windows Explorer context-menu entries.
     UninstallMenu,
 }
