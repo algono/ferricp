@@ -201,9 +201,7 @@ fn send_one(
             "[NO ROUTES] No destinations for '{key}'. Add one with --to <DIR> or use paste-remember on Windows."
         );
         #[cfg(not(windows))]
-        eprintln!(
-            "[NO ROUTES] No destinations for '{key}'. Add one with --to <DIR>."
-        );
+        eprintln!("[NO ROUTES] No destinations for '{key}'. Add one with --to <DIR>.");
         status.warnings = true;
     }
     for target in targets {
