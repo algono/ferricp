@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
+use indicatif::{ProgressBar, ProgressStyle};
 use std::{
     fs::{self, OpenOptions},
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
     time::Duration,
@@ -115,6 +117,27 @@ pub enum CopyOutcome {
     Offline,
 }
 
+const BUFFER_SIZE: usize = 128 * 1024;
+const PROGRESS_MIN_BYTES: u64 = 1024 * 1024;
+
+fn copy_chunks(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    progress: &ProgressBar,
+) -> std::io::Result<()> {
+    let mut buffer = vec![0u8; BUFFER_SIZE];
+    loop {
+        let read = match input.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        output.write_all(&buffer[..read])?;
+        progress.inc(read as u64);
+    }
+}
+
 pub fn copy(source: &Path, target: &Path) -> Result<CopyOutcome> {
     if !reachable(target) {
         eprintln!("\x1b[33m[OFFLINE / SKIPPED]\x1b[0m {}", target.display());
@@ -140,8 +163,25 @@ pub fn copy(source: &Path, target: &Path) -> Result<CopyOutcome> {
         .open(&temp)
         .with_context(|| format!("Could not create temporary file {}", temp.display()))?;
     let result = (|| -> Result<()> {
-        std::io::copy(&mut input, &mut output)
-            .with_context(|| format!("Could not copy {}", source.display()))?;
+        let total = input
+            .metadata()
+            .with_context(|| format!("Could not inspect {}", source.display()))?
+            .len();
+        let progress = if std::io::stderr().is_terminal() && total > PROGRESS_MIN_BYTES {
+            ProgressBar::new(total)
+        } else {
+            ProgressBar::hidden()
+        };
+        progress.set_style(
+            ProgressStyle::with_template(
+                "{msg} {bytes_per_sec} {percent}% {bytes}/{total_bytes} ETA {eta}",
+            )
+            .expect("valid progress template"),
+        );
+        progress.set_message(destination.display().to_string());
+        let copied = copy_chunks(&mut input, &mut output, &progress);
+        progress.finish_and_clear();
+        copied.with_context(|| format!("Could not copy {}", source.display()))?;
         output.sync_all()?;
         drop(output);
         replace_file(&temp, &destination)?;
