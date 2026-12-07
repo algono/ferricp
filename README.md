@@ -16,11 +16,20 @@ archives contain both executables at their root.
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml`, update `Cargo.lock` with `cargo check`, and
-   commit both files.
-2. Push a matching tag, for example `git tag vX.Y.Z` followed by
-   `git push origin vX.Y.Z`. The release workflow publishes the Windows ZIP
-   and its SHA-256 file.
+1. Bump `version` in `Cargo.toml`, sync `Cargo.lock` with `cargo check`, commit both files, and push to `main`:
+
+```bash
+git add Cargo.toml Cargo.lock
+git commit -m "chore(release): bump version to X.Y.Z"
+git push origin main
+```
+
+2. Create and push a matching `v*` tag to trigger the release workflow (which publishes the Windows ZIP and its SHA-256 file):
+
+```bash
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
 
 ### Updating your Scoop bucket
 
