@@ -79,6 +79,9 @@ pub struct SendArgs {
     pub normalization: NormalizationArgs,
     #[arg(long, hide = true)]
     pub pause_on_exit: bool,
+    /// Print replacement diagnostics to standard error.
+    #[arg(long)]
+    pub debug: bool,
 }
 
 #[cfg(windows)]
@@ -100,6 +103,9 @@ pub enum Commands {
         normalization: NormalizationArgs,
         #[arg(long, hide = true)]
         pause_on_exit: bool,
+        /// Print replacement diagnostics to standard error.
+        #[arg(long)]
+        debug: bool,
     },
     /// List learned routes and their availability.
     List { key: Option<String> },

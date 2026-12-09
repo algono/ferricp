@@ -62,6 +62,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         Some(Commands::PasteRemember {
             target_dir,
             normalization,
+            debug,
             ..
         }) => {
             let target = std::path::absolute(target_dir)?;
@@ -74,7 +75,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
                 let result = (|| -> Result<()> {
                     validate_source(&path)?;
                     let key = normalizer::key(&path, &normalizer, normalization.key.as_deref())?;
-                    match copier::copy(&path, &target)? {
+                    match copier::copy(&path, &target, debug)? {
                         CopyOutcome::Offline => status.warnings = true,
                         CopyOutcome::Copied | CopyOutcome::SameFile => {
                             store.update(|routes| store::remember(routes, &key, &target, true))?;
@@ -148,6 +149,7 @@ fn send(
             &normalizer,
             store,
             status,
+            args.debug,
         )?;
     } else if !io::stdin().is_terminal() {
         for line in io::stdin().lock().lines() {
@@ -162,6 +164,7 @@ fn send(
                 &normalizer,
                 store,
                 status,
+                args.debug,
             ) {
                 eprintln!("Error: {error:#}");
                 status.errors = true;
@@ -181,6 +184,7 @@ fn send_one(
     config: &config::NormalizerConfig,
     store: &Store,
     status: &mut Status,
+    debug: bool,
 ) -> Result<()> {
     validate_source(path)?;
     let path = std::path::absolute(path)?;
@@ -205,7 +209,7 @@ fn send_one(
         status.warnings = true;
     }
     for target in targets {
-        match copier::copy(&path, &target) {
+        match copier::copy(&path, &target, debug) {
             Ok(CopyOutcome::Offline) => status.warnings = true,
             Ok(CopyOutcome::Copied | CopyOutcome::SameFile) => {
                 store.update(|routes| {
@@ -323,6 +327,7 @@ mod tests {
             &config::NormalizerConfig::default(),
             &store,
             &mut status,
+            false,
         )
         .unwrap();
         assert!(status.warnings);
@@ -348,6 +353,7 @@ mod tests {
             &config::NormalizerConfig::default(),
             &store,
             &mut status,
+            false,
         )
         .unwrap();
         assert!(status.warnings);

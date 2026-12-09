@@ -78,7 +78,7 @@ impl Store {
             file.write_all(b"\n")?;
             file.sync_all()?;
             drop(file);
-            replace_file(&temp, &destination)
+            replace_file(&temp, &destination, false)
         })();
         if result.is_err()
             && let Err(error) = fs::remove_file(&temp)
