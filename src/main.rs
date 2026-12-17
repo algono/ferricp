@@ -10,7 +10,7 @@ use clap::{CommandFactory, Parser};
 use cli::{Cli, Commands, NormalizationArgs, SendArgs};
 use copier::CopyOutcome;
 use std::{
-    io::{self, BufRead, IsTerminal},
+    io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -90,7 +90,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::List { key }) => list(&store, key.as_deref()),
+        Some(Commands::List { key, check }) => list(&store, key.as_deref(), check),
         Some(Commands::Forget { key, target }) => {
             let target = target.map(std::path::absolute).transpose()?;
             store.update(|routes| {
@@ -249,38 +249,61 @@ fn destinations(routes: &Routes, key: &str) -> Vec<PathBuf> {
     result
 }
 
-fn list(store: &Store, key: Option<&str>) -> Result<()> {
+fn list(store: &Store, key: Option<&str>, check: bool) -> Result<()> {
     let routes = store.read()?;
+    list_routes(
+        &routes,
+        key,
+        check,
+        &mut io::stdout().lock(),
+        copier::reachable,
+    )
+}
+
+fn list_routes(
+    routes: &Routes,
+    key: Option<&str>,
+    check: bool,
+    output: &mut impl Write,
+    reachable: impl Fn(&Path) -> bool,
+) -> Result<()> {
     for (name, targets) in &routes.projects {
         if key.is_some_and(|key| key != name) {
             continue;
         }
-        println!("{name}");
+        writeln!(output, "{name}")?;
         for target in store::sorted_targets(targets) {
-            println!(
-                "  {}  hits: {}  {}",
-                target.path.display(),
-                target.hits,
-                if copier::reachable(&target.path) {
-                    "ONLINE"
-                } else {
-                    "OFFLINE"
-                }
-            );
+            write!(output, "  {}  hits: {}", target.path.display(), target.hits)?;
+            if check {
+                write!(
+                    output,
+                    "  {}",
+                    if reachable(&target.path) {
+                        "ONLINE"
+                    } else {
+                        "OFFLINE"
+                    }
+                )?;
+            }
+            writeln!(output)?;
         }
     }
     if key.is_none() && !routes.global_targets.is_empty() {
-        println!("Global targets");
+        writeln!(output, "Global targets")?;
         for target in &routes.global_targets {
-            println!(
-                "  {}  {}",
-                target.display(),
-                if copier::reachable(target) {
-                    "ONLINE"
-                } else {
-                    "OFFLINE"
-                }
-            );
+            write!(output, "  {}", target.display())?;
+            if check {
+                write!(
+                    output,
+                    "  {}",
+                    if reachable(target) {
+                        "ONLINE"
+                    } else {
+                        "OFFLINE"
+                    }
+                )?;
+            }
+            writeln!(output)?;
         }
     }
     Ok(())
@@ -378,6 +401,47 @@ mod tests {
         assert!(Cli::try_parse_from(["fcp", "file.zip", "--to", "backup"]).is_ok());
         let parsed = Cli::try_parse_from(["fcp", "file.zip", "--to", "one", "two"]).unwrap();
         assert_eq!(parsed.send.to.len(), 2);
+    }
+
+    #[test]
+    fn list_checks_destinations_only_when_requested() {
+        let mut routes = Routes::default();
+        routes.projects.insert(
+            "project".into(),
+            vec![store::Target {
+                path: PathBuf::from("learned"),
+                hits: 3,
+                last_used: 0,
+            }],
+        );
+        routes.global_targets.push(PathBuf::from("global"));
+        for (args, check) in [
+            (vec!["fcp", "list"], false),
+            (vec!["fcp", "list", "--check"], true),
+            (vec!["fcp", "list", "-c"], true),
+        ] {
+            let Some(Commands::List { key, check: parsed }) =
+                Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected list command");
+            };
+            assert_eq!(parsed, check);
+            let calls = std::cell::Cell::new(0);
+            let mut output = Vec::new();
+            list_routes(&routes, key.as_deref(), parsed, &mut output, |path| {
+                calls.set(calls.get() + 1);
+                path == Path::new("learned")
+            })
+            .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            let expected = if check {
+                "project\n  learned  hits: 3  ONLINE\nGlobal targets\n  global  OFFLINE\n"
+            } else {
+                "project\n  learned  hits: 3\nGlobal targets\n  global\n"
+            };
+            assert_eq!(output, expected);
+            assert_eq!(calls.get(), if check { 2 } else { 0 });
+        }
     }
 
     #[test]

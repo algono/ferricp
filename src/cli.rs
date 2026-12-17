@@ -107,8 +107,13 @@ pub enum Commands {
         #[arg(long)]
         debug: bool,
     },
-    /// List learned routes and their availability.
-    List { key: Option<String> },
+    /// List learned routes.
+    List {
+        key: Option<String>,
+        /// Check destination availability.
+        #[arg(short, long)]
+        check: bool,
+    },
     /// Forget a project or one of its destinations.
     Forget {
         key: String,

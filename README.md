@@ -50,6 +50,7 @@ fcp send my-project.zip --key custom-project
 garc | fcp
 fcp list
 fcp list my-project
+fcp list --check
 fcp forget my-project --target W:\Backups
 fcp forget my-project
 ```
@@ -114,5 +115,6 @@ contains paths used for every project:
 
 Edit the database only while no ferricp process is running. Route updates use
 an exclusive lock and atomic replacement. The list command orders learned
-destinations by usage and recency and checks availability with a 1.5-second
+destinations by usage and recency without checking their availability by
+default. Pass `--check` (or `-c`) to check availability with a 1.5-second
 timeout per destination.
