@@ -27,9 +27,9 @@ fn target(path: &Path) -> Result<Target<'_>> {
     Ok(Target::Directory(parent))
 }
 
-pub fn open(path: &Path) -> Result<()> {
+pub fn open(path: &Path, label: &str) -> Result<()> {
     let target = target(path)?;
-    let mut command = command(&target)?;
+    let mut command = command(&target, label)?;
     let program = command.get_program().to_string_lossy().into_owned();
     command
         .spawn()
@@ -38,7 +38,7 @@ pub fn open(path: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn command(target: &Target<'_>) -> Result<std::process::Command> {
+fn command(target: &Target<'_>, _label: &str) -> Result<std::process::Command> {
     use std::os::windows::process::CommandExt;
     let mut command = std::process::Command::new("explorer.exe");
     match target {
@@ -53,7 +53,7 @@ fn command(target: &Target<'_>) -> Result<std::process::Command> {
 }
 
 #[cfg(target_os = "macos")]
-fn command(target: &Target<'_>) -> Result<std::process::Command> {
+fn command(target: &Target<'_>, _label: &str) -> Result<std::process::Command> {
     let mut command = std::process::Command::new("open");
     match target {
         Target::File(path) => {
@@ -67,7 +67,7 @@ fn command(target: &Target<'_>) -> Result<std::process::Command> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn command(target: &Target<'_>) -> Result<std::process::Command> {
+fn command(target: &Target<'_>, _label: &str) -> Result<std::process::Command> {
     use std::process::Stdio;
     let mut command = std::process::Command::new("xdg-open");
     let parent = match target {
@@ -85,8 +85,8 @@ fn command(target: &Target<'_>) -> Result<std::process::Command> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn command(_target: &Target<'_>) -> Result<std::process::Command> {
-    bail!("Opening the route location is unsupported on this platform")
+fn command(_target: &Target<'_>, label: &str) -> Result<std::process::Command> {
+    bail!("Opening the {label} location is unsupported on this platform")
 }
 
 #[cfg(test)]
@@ -125,13 +125,13 @@ mod tests {
         use std::ffi::OsStr;
         let path = Path::new(r"C:\route folder\routes.json");
         let parent = path.parent().unwrap();
-        let file = command(&Target::File(path)).unwrap();
+        let file = command(&Target::File(path), "route").unwrap();
         assert_eq!(file.get_program(), OsStr::new("explorer.exe"));
         assert_eq!(
             file.get_args().collect::<Vec<_>>(),
             vec![OsStr::new(r#"/select,"C:\route folder\routes.json""#)]
         );
-        let directory = command(&Target::Directory(parent)).unwrap();
+        let directory = command(&Target::Directory(parent), "route").unwrap();
         assert_eq!(
             directory.get_args().collect::<Vec<_>>(),
             vec![parent.as_os_str()]
@@ -143,13 +143,13 @@ mod tests {
     fn open_arguments_reveal_file_or_open_directory() {
         let path = Path::new("/route folder/routes.json");
         let parent = path.parent().unwrap();
-        let file = command(&Target::File(path)).unwrap();
+        let file = command(&Target::File(path), "route").unwrap();
         assert_eq!(file.get_program(), "open");
         assert_eq!(
             file.get_args().collect::<Vec<_>>(),
             vec!["-R", path.to_str().unwrap()]
         );
-        let directory = command(&Target::Directory(parent)).unwrap();
+        let directory = command(&Target::Directory(parent), "route").unwrap();
         assert_eq!(
             directory.get_args().collect::<Vec<_>>(),
             vec![parent.as_os_str()]
@@ -162,7 +162,7 @@ mod tests {
         let path = Path::new("/route folder/routes.json");
         let parent = path.parent().unwrap();
         for target in [Target::File(path), Target::Directory(parent)] {
-            let command = command(&target).unwrap();
+            let command = command(&target, "route").unwrap();
             assert_eq!(command.get_program(), "xdg-open");
             assert_eq!(
                 command.get_args().collect::<Vec<_>>(),

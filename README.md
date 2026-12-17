@@ -8,7 +8,7 @@
 - **Safe, atomic copies:** Uses an exclusive lock for route updates and atomic replacement on each accessible destination, skipping unreachable targets with a warning.
 - **Pipeline-ready:** Reads one file path per line from `stdin` (rejecting directories), so you can pipe output directly from tools like `garc | fcp`.
 - **Configurable normalization:** Strips dates, semver, duplicate markers, and optionally git hashes, with per-command overrides (`--strip-*` / `--no-strip-*`) or explicit keys (`--key`).
-- **Fast route inspection:** Lists learned routes immediately without network/filesystem probes (opt-in via `--check` / `-c`) and locates or opens `routes.json` cross-platform (`fcp routes`).
+- **Fast route inspection:** Lists learned routes immediately without network/filesystem probes (opt-in via `--check` / `-c`) and locates or opens `routes.json` (`fcp routes`) and `config.toml` (`fcp config`) cross-platform.
 - **Optional Windows Explorer integration:** Adds per-user context menu entries (English or Spanish) to paste-and-remember and redistribute files.
 - **WSL progress fallback:** Supports opt-in progress output on non-terminal `stderr` for large files via `FERRICP_FORCE_PROGRESS=1`.
 
@@ -40,6 +40,10 @@ fcp list --check
 fcp routes
 fcp routes --open
 
+# Print or open the resolved config.toml path
+fcp config
+fcp config --open
+
 # Forget a single destination or an entire project
 fcp forget my-project --target W:\Backups
 fcp forget my-project
@@ -59,6 +63,9 @@ strip_semver = true
 strip_duplicates = true
 strip_git_hashes = false
 ```
+
+- **`fcp config`:** Prints the resolved `config.toml` path without creating or reading the file, even if it is missing or invalid.
+- **`fcp config --open` (`-o`):** Opens the configuration location using the same platform-specific behavior and parent-directory requirement as `fcp routes --open` below.
 
 Override any rule for a single command using its `--strip-*` or `--no-strip-*` flag, or pass `--key NAME` to bypass filename normalization altogether:
 

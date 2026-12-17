@@ -128,6 +128,12 @@ pub enum Commands {
         #[arg(short, long)]
         open: bool,
     },
+    /// Print or open the configuration file location.
+    Config {
+        /// Open the configuration file location in the file manager.
+        #[arg(short, long)]
+        open: bool,
+    },
     /// Forget a project or one of its destinations.
     Forget {
         key: String,

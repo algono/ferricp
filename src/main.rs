@@ -67,13 +67,15 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         return Ok(());
     }
     if let Some(Commands::Routes { open }) = &cli.command {
-        let path = Store::new()?.path();
-        if *open {
-            opener::open(&path)?;
-        } else {
-            println!("{}", path.display());
-        }
-        return Ok(());
+        return show_path(&Store::new()?.path(), *open, "route", &mut io::stdout());
+    }
+    if let Some(Commands::Config { open }) = &cli.command {
+        return show_path(
+            &config::config_path()?,
+            *open,
+            "configuration",
+            &mut io::stdout(),
+        );
     }
     let dry_run = match &cli.command {
         None => cli.send.dry_run,
@@ -126,6 +128,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             unreachable!("completions is handled before loading config")
         }
         Some(Commands::Routes { .. }) => unreachable!("routes is handled before loading config"),
+        Some(Commands::Config { .. }) => unreachable!("config is handled before loading config"),
         Some(Commands::Forget { key, target }) => {
             let target = target.map(std::path::absolute).transpose()?;
             store.update(|routes| {
@@ -149,6 +152,15 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         }) => platform::install_menu(classic_win11, lang),
         #[cfg(windows)]
         Some(Commands::UninstallMenu) => platform::uninstall_menu(),
+    }
+}
+
+fn show_path(path: &Path, open: bool, label: &str, output: &mut impl Write) -> Result<()> {
+    if open {
+        opener::open(path, label)
+    } else {
+        writeln!(output, "{}", path.display())?;
+        Ok(())
     }
 }
 
@@ -842,6 +854,42 @@ mod tests {
                 Some(Commands::Routes { open }) if open == expected
             ));
         }
+    }
+
+    #[test]
+    fn config_command_accepts_open_flags() {
+        for (args, expected) in [
+            (vec!["fcp", "config"], false),
+            (vec!["fcp", "config", "-o"], true),
+            (vec!["fcp", "config", "--open"], true),
+        ] {
+            assert!(matches!(
+                Cli::try_parse_from(args).unwrap().command,
+                Some(Commands::Config { open }) if open == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn show_path_prints_without_creating_missing_parent_and_open_reports_error() {
+        let parent = std::env::temp_dir().join(format!(
+            "ferricp-show-path-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = parent.join("config.toml");
+        let mut output = Vec::new();
+        show_path(&path, false, "configuration", &mut output).unwrap();
+        assert_eq!(output, format!("{}\n", path.display()).as_bytes());
+        assert!(!parent.exists());
+
+        let error = show_path(&path, true, "configuration", &mut output).unwrap_err();
+        assert!(format!("{error:#}").contains(&parent.display().to_string()));
+        assert_eq!(output, format!("{}\n", path.display()).as_bytes());
+        assert!(!parent.exists());
     }
 
     #[test]
