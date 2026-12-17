@@ -14,7 +14,7 @@
 
 ## Usage
 
-```text
+```powershell
 # Copy a file and teach ferricp its destinations
 fcp my-project-2026-12-05.zip --to W:\Backups --to Z:\Archives
 
@@ -133,14 +133,18 @@ Download the latest Windows archive from [GitHub Releases](https://github.com/al
 
 #### Using Nix (Flakes)
 
-If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. Since the flake compiles from source, the first build will fetch the Rust toolchain and crate dependencies.
+If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux`, the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). On `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
 
 ```bash
-# Install into your user profile
+# Install into your user profile (prebuilt binary on x86_64-linux)
 nix profile add github:algono/ferricp
 
 # Or run directly without installing
 nix run github:algono/ferricp
+
+# Build from source instead (e.g., to track the latest main commit)
+nix profile add github:algono/ferricp#source
+nix run github:algono/ferricp#source
 ```
 
 To update later:
@@ -151,7 +155,15 @@ nix profile upgrade ferricp
 
 #### Manual install
 
-If a prebuilt archive is available for your platform in [GitHub Releases](https://github.com/algono/ferricp/releases), extract both `ferricp` and `fcp` into a directory on your `PATH` (e.g., `/usr/local/bin` or `~/.local/bin`) and make sure they are executable (`chmod +x`).
+On `x86_64` Linux (and WSL), download `ferricp-<version>-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/algono/ferricp/releases) and extract `ferricp` and `fcp` (located at the archive root alongside the license files) into a directory on your `PATH` (e.g., `~/.local/bin` or `/usr/local/bin`):
+
+```bash
+mkdir -p ~/.local/bin
+tar -xzf ferricp-<version>-linux-x86_64.tar.gz -C ~/.local/bin ferricp fcp
+chmod +x ~/.local/bin/ferricp ~/.local/bin/fcp
+```
+
+The Linux release binary is statically linked against `musl`, so it works across distributions without extra runtime libraries. For other Linux architectures or macOS, install via Nix or Cargo.
 
 ### From source (Cargo)
 
@@ -179,19 +191,21 @@ git commit -m "chore(release): bump version to X.Y.Z"
 git push origin main
 ```
 
-2. Create and push a matching `v*` tag to trigger the release workflow (which publishes the Windows ZIP and its SHA-256 file):
+2. Create and push a matching `v*` tag to trigger the release workflow:
 
 ```bash
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
+The workflow builds and publishes both the Windows `x86_64` ZIP (`ferricp-<version>-windows-x86_64.zip`) and the static Linux `x86_64` tarball (`ferricp-<version>-linux-x86_64.tar.gz`, compiled with `musl`), along with their `.sha256` checksum files. Once published, it automatically updates `releaseVersion` and the `x86_64-linux` SRI hash in `flake.nix` on `main`. `flake.lock` only pins `nixpkgs` and does not need to be updated for releases.
+
 ### Updating your Scoop bucket
 
 If you maintain a Scoop bucket (such as [scoop-algono](https://github.com/algono/scoop-algono)):
 
 > [!IMPORTANT]
-> Wait until the release workflow has completed before updating your bucket. The workflow publishes the new ZIP and SHA-256 file on the Releases page of this repository.
+> Wait until the release workflow has completed before updating your bucket. The workflow publishes the new release archives (including the Windows ZIP) and their SHA-256 checksum files on the Releases page of this repository.
 
 1. **Only if you haven't already**, add `ferricp.json` to your bucket repository in `bucket/ferricp.json`.
 2. Trigger the Excavate workflow to update `version`, `url`, and `hash` in `bucket/ferricp.json` automatically.
