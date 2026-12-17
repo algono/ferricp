@@ -278,10 +278,15 @@ fn list_routes(
     output: &mut impl Write,
     reachable: impl Fn(&Path) -> bool,
 ) -> Result<()> {
+    let mut printed = false;
     for (name, targets) in &routes.projects {
         if key.is_some_and(|key| key != name) {
             continue;
         }
+        if printed {
+            writeln!(output)?;
+        }
+        printed = true;
         writeln!(output, "{name}")?;
         let targets = store::sorted_targets(targets);
         for (index, target) in targets.iter().enumerate() {
@@ -311,6 +316,9 @@ fn list_routes(
         }
     }
     if key.is_none() && !routes.global_targets.is_empty() {
+        if printed {
+            writeln!(output)?;
+        }
         writeln!(output, "Global targets")?;
         for (index, target) in routes.global_targets.iter().enumerate() {
             let connector = if index + 1 == routes.global_targets.len() {
@@ -471,9 +479,9 @@ mod tests {
             .unwrap();
             let output = String::from_utf8(output).unwrap();
             let expected = if check {
-                "project\n├── learned  hits: 3  ONLINE\n└── second  hits: 1  OFFLINE\nGlobal targets\n├── global  OFFLINE\n└── second-global  OFFLINE\n"
+                "project\n├── learned  hits: 3  ONLINE\n└── second  hits: 1  OFFLINE\n\nGlobal targets\n├── global  OFFLINE\n└── second-global  OFFLINE\n"
             } else {
-                "project\n├── learned  hits: 3\n└── second  hits: 1\nGlobal targets\n├── global\n└── second-global\n"
+                "project\n├── learned  hits: 3\n└── second  hits: 1\n\nGlobal targets\n├── global\n└── second-global\n"
             };
             assert_eq!(output, expected);
             assert_eq!(calls.get(), if check { 4 } else { 0 });
