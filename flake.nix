@@ -11,11 +11,11 @@
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
 
       # Updated automatically by .github/workflows/release.yml
-      releaseVersion = "0.2.1";
+      releaseVersion = "0.3.0";
       binaryAssets = {
         x86_64-linux = {
           url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-x86_64.tar.gz";
-          hash = "sha256-1yepbpb7SU3juDQBuxpEKI6G44PHuCE9eIMFJ6cQbfg=";
+          hash = "sha256-WrXsi0XxnGTNcXLn9L28h8VHfTPwx9jQVw4KRAH3Ha0=";
         };
       };
     in
