@@ -114,6 +114,12 @@ pub enum Commands {
         #[arg(short, long)]
         check: bool,
     },
+    /// Print or open the route database location.
+    Routes {
+        /// Open the route database location in the file manager.
+        #[arg(short, long)]
+        open: bool,
+    },
     /// Forget a project or one of its destinations.
     Forget {
         key: String,

@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod copier;
 mod normalizer;
+mod opener;
 mod platform;
 mod store;
 
@@ -53,6 +54,15 @@ fn main() {
 }
 
 fn run(cli: Cli, status: &mut Status) -> Result<()> {
+    if let Some(Commands::Routes { open }) = &cli.command {
+        let path = Store::new()?.path();
+        if *open {
+            opener::open(&path)?;
+        } else {
+            println!("{}", path.display());
+        }
+        return Ok(());
+    }
     let config = config::load()?;
     let store = Store::new()?;
     match cli.command {
@@ -91,6 +101,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             Ok(())
         }
         Some(Commands::List { key, check }) => list(&store, key.as_deref(), check),
+        Some(Commands::Routes { .. }) => unreachable!("routes is handled before loading config"),
         Some(Commands::Forget { key, target }) => {
             let target = target.map(std::path::absolute).transpose()?;
             store.update(|routes| {
@@ -441,6 +452,20 @@ mod tests {
             };
             assert_eq!(output, expected);
             assert_eq!(calls.get(), if check { 2 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn routes_command_accepts_open_flags() {
+        for (args, expected) in [
+            (vec!["fcp", "routes"], false),
+            (vec!["fcp", "routes", "-o"], true),
+            (vec!["fcp", "routes", "--open"], true),
+        ] {
+            assert!(matches!(
+                Cli::try_parse_from(args).unwrap().command,
+                Some(Commands::Routes { open }) if open == expected
+            ));
         }
     }
 

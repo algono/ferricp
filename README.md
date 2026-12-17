@@ -51,6 +51,8 @@ garc | fcp
 fcp list
 fcp list my-project
 fcp list --check
+fcp routes
+fcp routes --open
 fcp forget my-project --target W:\Backups
 fcp forget my-project
 ```
@@ -118,3 +120,11 @@ an exclusive lock and atomic replacement. The list command orders learned
 destinations by usage and recency without checking their availability by
 default. Pass `--check` (or `-c`) to check availability with a 1.5-second
 timeout per destination.
+
+Run `fcp routes` to print the resolved `routes.json` path, even if the file
+does not exist. Use `fcp routes --open` (or `-o`) to open its location:
+Windows Explorer selects the file and macOS Finder reveals it when it exists;
+otherwise they open its parent directory. On Linux and other Unix systems,
+`xdg-open` is invoked from `PATH` on the containing directory rather than
+highlighting the file, bypassing shell functions and aliases. The parent
+directory must exist when the file is absent.

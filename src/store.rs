@@ -42,6 +42,10 @@ impl Store {
         })
     }
 
+    pub fn path(&self) -> PathBuf {
+        self.dir.join("routes.json")
+    }
+
     fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.dir)?;
         let file = OpenOptions::new()
@@ -55,7 +59,7 @@ impl Store {
     }
 
     fn read_unlocked(&self) -> Result<Routes> {
-        let path = self.dir.join("routes.json");
+        let path = self.path();
         match fs::read(&path) {
             Ok(data) => serde_json::from_slice(&data)
                 .with_context(|| format!("Invalid route database {}", path.display())),
@@ -66,7 +70,7 @@ impl Store {
 
     fn write_unlocked(&self, routes: &Routes) -> Result<()> {
         let temp = self.dir.join(format!("routes.{}.tmp", std::process::id()));
-        let destination = self.dir.join("routes.json");
+        let destination = self.path();
         let mut file = OpenOptions::new()
             .write(true)
             .create(true)
