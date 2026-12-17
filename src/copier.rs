@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::{
+    ffi::OsStr,
     fs::{self, OpenOptions},
-    io::{IsTerminal, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub fn paths_equal(a: &Path, b: &Path) -> bool {
@@ -200,11 +201,79 @@ pub enum CopyOutcome {
 
 const BUFFER_SIZE: usize = 128 * 1024;
 const PROGRESS_MIN_BYTES: u64 = 1024 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+
+fn fallback_enabled(is_terminal: bool, total: u64, force: Option<&OsStr>) -> bool {
+    !is_terminal && total > PROGRESS_MIN_BYTES && force == Some(OsStr::new("1"))
+}
+
+struct FallbackProgress<W: Write> {
+    output: W,
+    filename: String,
+    total: u64,
+    copied: u64,
+    started: Instant,
+    last_draw: Option<Instant>,
+    error: Option<io::Error>,
+}
+
+impl<W: Write> FallbackProgress<W> {
+    fn new(output: W, filename: &OsStr, total: u64) -> Self {
+        Self {
+            output,
+            filename: filename.to_string_lossy().into_owned(),
+            total,
+            copied: 0,
+            started: Instant::now(),
+            last_draw: None,
+            error: None,
+        }
+    }
+
+    fn advance(&mut self, bytes: u64) {
+        self.copied = self.copied.saturating_add(bytes);
+        let now = Instant::now();
+        if self.error.is_some()
+            || self
+                .last_draw
+                .is_some_and(|last| now.duration_since(last) < PROGRESS_INTERVAL)
+        {
+            return;
+        }
+        self.last_draw = Some(now);
+        let filled =
+            ((u128::from(self.copied.min(self.total)) * 25) / u128::from(self.total)) as usize;
+        let percent = (u128::from(self.copied.min(self.total)) * 100) / u128::from(self.total);
+        let mib = 1024.0 * 1024.0;
+        let rate =
+            self.copied as f64 / mib / now.duration_since(self.started).as_secs_f64().max(0.001);
+        let result = write!(
+            self.output,
+            "\r\x1b[2K{} [{}{}] {}% ({:.2}/{:.2} MiB) {:.2} MiB/s",
+            self.filename,
+            "=".repeat(filled),
+            "-".repeat(25 - filled),
+            percent,
+            self.copied as f64 / mib,
+            self.total as f64 / mib,
+            rate,
+        );
+        let flush = self.output.flush();
+        self.error = result.and(flush).err();
+    }
+
+    fn finish(mut self) -> Option<io::Error> {
+        let result = self.output.write_all(b"\r\x1b[2K");
+        let flush = self.output.flush();
+        self.error.or_else(|| result.and(flush).err())
+    }
+}
 
 fn copy_chunks(
     input: &mut impl Read,
     output: &mut impl Write,
     progress: &ProgressBar,
+    mut fallback: Option<&mut FallbackProgress<impl Write>>,
 ) -> std::io::Result<()> {
     let mut buffer = vec![0u8; BUFFER_SIZE];
     loop {
@@ -216,6 +285,9 @@ fn copy_chunks(
         };
         output.write_all(&buffer[..read])?;
         progress.inc(read as u64);
+        if let Some(fallback) = &mut fallback {
+            fallback.advance(read as u64);
+        }
     }
 }
 
@@ -248,7 +320,9 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
             .metadata()
             .with_context(|| format!("Could not inspect {}", source.display()))?
             .len();
-        let progress = if std::io::stderr().is_terminal() && total > PROGRESS_MIN_BYTES {
+        let stderr = std::io::stderr();
+        let is_terminal = stderr.is_terminal();
+        let progress = if is_terminal && total > PROGRESS_MIN_BYTES {
             ProgressBar::new(total)
         } else {
             ProgressBar::hidden()
@@ -261,8 +335,14 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
             .progress_chars("=>-"),
         );
         progress.set_message(destination.display().to_string());
-        let copied = copy_chunks(&mut input, &mut output, &progress);
+        let force_progress = std::env::var_os("FERRICP_FORCE_PROGRESS");
+        let mut fallback = fallback_enabled(is_terminal, total, force_progress.as_deref())
+            .then(|| FallbackProgress::new(stderr.lock(), filename, total));
+        let copied = copy_chunks(&mut input, &mut output, &progress, fallback.as_mut());
         progress.finish_and_clear();
+        if let Some(error) = fallback.and_then(FallbackProgress::finish) {
+            println!("Warning: Could not write progress to stderr: {error}");
+        }
         copied.with_context(|| format!("Could not copy {}", source.display()))?;
         output.sync_all()?;
         drop(output);
@@ -286,6 +366,86 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_requires_explicit_opt_in_and_non_terminal_large_file() {
+        let large = PROGRESS_MIN_BYTES + 1;
+        assert!(fallback_enabled(false, large, Some(OsStr::new("1"))));
+        assert!(!fallback_enabled(true, large, Some(OsStr::new("1"))));
+        assert!(!fallback_enabled(
+            false,
+            PROGRESS_MIN_BYTES,
+            Some(OsStr::new("1"))
+        ));
+        for value in [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::new("true")),
+            Some(OsStr::new("01")),
+        ] {
+            assert!(!fallback_enabled(false, large, value));
+        }
+    }
+
+    #[test]
+    fn fallback_clamps_bar_and_clears_after_copy_error() {
+        struct FailingReader(bool);
+        impl Read for FailingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::Error::other("read failed"));
+                }
+                self.0 = true;
+                buf.fill(0);
+                Ok(buf.len())
+            }
+        }
+
+        let mut rendered = Vec::new();
+        let mut fallback = FallbackProgress::new(&mut rendered, OsStr::new("archive.zip"), 1);
+        let result = copy_chunks(
+            &mut FailingReader(false),
+            &mut Vec::new(),
+            &ProgressBar::hidden(),
+            Some(&mut fallback),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "read failed");
+        assert!(fallback.finish().is_none());
+        let rendered = String::from_utf8(rendered).unwrap();
+        assert!(rendered.starts_with("\r\x1b[2Karchive.zip [=========================] 100%"));
+        assert!(rendered.contains("MiB/s"));
+        assert!(rendered.ends_with("\r\x1b[2K"));
+    }
+
+    #[test]
+    fn fallback_throttles_and_flushes_draw_and_clear() {
+        #[derive(Default)]
+        struct Output {
+            bytes: Vec<u8>,
+            flushes: usize,
+        }
+        impl Write for Output {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut output = Output::default();
+        let mut fallback = FallbackProgress::new(&mut output, OsStr::new("file"), 100);
+        fallback.advance(25);
+        fallback.advance(25);
+        assert!(fallback.finish().is_none());
+        assert_eq!(output.flushes, 2);
+        let rendered = String::from_utf8(output.bytes).unwrap();
+        assert!(rendered.contains("[======-------------------] 25%"));
+        assert!(rendered.ends_with("\r\x1b[2K"));
+    }
+
     #[test]
     fn path_comparison_respects_platform_case() {
         assert!(paths_equal(

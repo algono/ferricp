@@ -58,6 +58,27 @@ Piped input contains one file path per line. Directories are rejected. Targets
 are remembered by normalized filename, and each accessible target receives an
 atomic replacement. Unreachable targets are skipped with a warning.
 
+For progress when running the Windows executable under WSL interop, set
+`FERRICP_FORCE_PROGRESS=1`. This opts in to progress on non-terminal stderr
+for files larger than 1 MiB; other values leave piped stderr unchanged.
+Pass the variable only to `ferricp.exe` via `WSLENV` so it does not affect
+other Windows executables:
+
+```sh
+FERRICP_FORCE_PROGRESS=1 WSLENV="${WSLENV:+$WSLENV:}FERRICP_FORCE_PROGRESS" ferricp.exe ...
+```
+
+If you prefer to export it globally in your shell config without duplicating
+entries on reload:
+
+```sh
+export FERRICP_FORCE_PROGRESS=1
+case ":${WSLENV:-}:" in
+  *:FERRICP_FORCE_PROGRESS:*|*:FERRICP_FORCE_PROGRESS/*:*) ;;
+  *) export WSLENV="${WSLENV:+$WSLENV:}FERRICP_FORCE_PROGRESS" ;;
+esac
+```
+
 On Windows, run `fcp install-menu` to add per-user Explorer menu entries. Copy
 files in Explorer, then right-click a destination folder's background and
 choose **Paste and remember (ferricp)**; `Shift+F10` then `P` invokes the
