@@ -283,8 +283,19 @@ fn list_routes(
             continue;
         }
         writeln!(output, "{name}")?;
-        for target in store::sorted_targets(targets) {
-            write!(output, "  {}  hits: {}", target.path.display(), target.hits)?;
+        let targets = store::sorted_targets(targets);
+        for (index, target) in targets.iter().enumerate() {
+            let connector = if index + 1 == targets.len() {
+                "└── "
+            } else {
+                "├── "
+            };
+            write!(
+                output,
+                "{connector}{}  hits: {}",
+                target.path.display(),
+                target.hits
+            )?;
             if check {
                 write!(
                     output,
@@ -301,8 +312,13 @@ fn list_routes(
     }
     if key.is_none() && !routes.global_targets.is_empty() {
         writeln!(output, "Global targets")?;
-        for target in &routes.global_targets {
-            write!(output, "  {}", target.display())?;
+        for (index, target) in routes.global_targets.iter().enumerate() {
+            let connector = if index + 1 == routes.global_targets.len() {
+                "└── "
+            } else {
+                "├── "
+            };
+            write!(output, "{connector}{}", target.display())?;
             if check {
                 write!(
                     output,
@@ -419,13 +435,22 @@ mod tests {
         let mut routes = Routes::default();
         routes.projects.insert(
             "project".into(),
-            vec![store::Target {
-                path: PathBuf::from("learned"),
-                hits: 3,
-                last_used: 0,
-            }],
+            vec![
+                store::Target {
+                    path: PathBuf::from("learned"),
+                    hits: 3,
+                    last_used: 0,
+                },
+                store::Target {
+                    path: PathBuf::from("second"),
+                    hits: 1,
+                    last_used: 0,
+                },
+            ],
         );
-        routes.global_targets.push(PathBuf::from("global"));
+        routes
+            .global_targets
+            .extend([PathBuf::from("global"), PathBuf::from("second-global")]);
         for (args, check) in [
             (vec!["fcp", "list"], false),
             (vec!["fcp", "list", "--check"], true),
@@ -446,12 +471,12 @@ mod tests {
             .unwrap();
             let output = String::from_utf8(output).unwrap();
             let expected = if check {
-                "project\n  learned  hits: 3  ONLINE\nGlobal targets\n  global  OFFLINE\n"
+                "project\n├── learned  hits: 3  ONLINE\n└── second  hits: 1  OFFLINE\nGlobal targets\n├── global  OFFLINE\n└── second-global  OFFLINE\n"
             } else {
-                "project\n  learned  hits: 3\nGlobal targets\n  global\n"
+                "project\n├── learned  hits: 3\n└── second  hits: 1\nGlobal targets\n├── global\n└── second-global\n"
             };
             assert_eq!(output, expected);
-            assert_eq!(calls.get(), if check { 2 } else { 0 });
+            assert_eq!(calls.get(), if check { 4 } else { 0 });
         }
     }
 
