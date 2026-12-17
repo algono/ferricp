@@ -100,6 +100,10 @@ impl Store {
         self.read_unlocked()
     }
 
+    pub fn read_only(&self) -> Result<Routes> {
+        self.read_unlocked()
+    }
+
     pub fn update<T>(&self, f: impl FnOnce(&mut Routes) -> T) -> Result<T> {
         let _lock = self.lock()?;
         let mut routes = self.read_unlocked()?;

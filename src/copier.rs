@@ -203,8 +203,51 @@ const BUFFER_SIZE: usize = 128 * 1024;
 const PROGRESS_MIN_BYTES: u64 = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
 
-fn fallback_enabled(is_terminal: bool, total: u64, force: Option<&OsStr>) -> bool {
-    !is_terminal && total > PROGRESS_MIN_BYTES && force == Some(OsStr::new("1"))
+#[derive(Debug, PartialEq, Eq)]
+enum ProgressMode {
+    Terminal,
+    Fallback,
+    Disabled,
+}
+
+fn progress_decision(
+    is_terminal: bool,
+    total: u64,
+    force: Option<&OsStr>,
+) -> (ProgressMode, &'static str) {
+    if total <= PROGRESS_MIN_BYTES {
+        (ProgressMode::Disabled, "file <= 1 MiB")
+    } else if is_terminal {
+        (ProgressMode::Terminal, "TTY detected")
+    } else if force == Some(OsStr::new("1")) {
+        (
+            ProgressMode::Fallback,
+            "forced via FERRICP_FORCE_PROGRESS=1",
+        )
+    } else if force.is_none() {
+        (
+            ProgressMode::Disabled,
+            "FERRICP_FORCE_PROGRESS unset and stderr is not a TTY",
+        )
+    } else {
+        (
+            ProgressMode::Disabled,
+            "FERRICP_FORCE_PROGRESS is not 1 and stderr is not a TTY",
+        )
+    }
+}
+
+fn progress_diagnostic(is_terminal: bool, total: u64, force: Option<&OsStr>) -> String {
+    let (mode, reason) = progress_decision(is_terminal, total, force);
+    let value = force.map_or_else(|| "<unset>".to_owned(), |value| format!("{value:?}"));
+    format!(
+        "[debug progress] FERRICP_FORCE_PROGRESS={value}, stderr_terminal={is_terminal}, size={total} bytes, threshold={PROGRESS_MIN_BYTES} bytes (1 MiB), {}: {reason}",
+        if mode == ProgressMode::Disabled {
+            "disabled"
+        } else {
+            "enabled"
+        }
+    )
 }
 
 struct FallbackProgress<W: Write> {
@@ -322,7 +365,15 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
             .len();
         let stderr = std::io::stderr();
         let is_terminal = stderr.is_terminal();
-        let progress = if is_terminal && total > PROGRESS_MIN_BYTES {
+        let force_progress = std::env::var_os("FERRICP_FORCE_PROGRESS");
+        let (mode, _) = progress_decision(is_terminal, total, force_progress.as_deref());
+        if debug {
+            eprintln!(
+                "{}",
+                progress_diagnostic(is_terminal, total, force_progress.as_deref())
+            );
+        }
+        let progress = if mode == ProgressMode::Terminal {
             ProgressBar::new(total)
         } else {
             ProgressBar::hidden()
@@ -335,8 +386,7 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
             .progress_chars("=>-"),
         );
         progress.set_message(destination.display().to_string());
-        let force_progress = std::env::var_os("FERRICP_FORCE_PROGRESS");
-        let mut fallback = fallback_enabled(is_terminal, total, force_progress.as_deref())
+        let mut fallback = (mode == ProgressMode::Fallback)
             .then(|| FallbackProgress::new(stderr.lock(), filename, total));
         let copied = copy_chunks(&mut input, &mut output, &progress, fallback.as_mut());
         progress.finish_and_clear();
@@ -370,21 +420,149 @@ mod tests {
     #[test]
     fn fallback_requires_explicit_opt_in_and_non_terminal_large_file() {
         let large = PROGRESS_MIN_BYTES + 1;
-        assert!(fallback_enabled(false, large, Some(OsStr::new("1"))));
-        assert!(!fallback_enabled(true, large, Some(OsStr::new("1"))));
-        assert!(!fallback_enabled(
-            false,
-            PROGRESS_MIN_BYTES,
-            Some(OsStr::new("1"))
-        ));
+        assert_eq!(
+            progress_decision(false, large, Some(OsStr::new("1"))).0,
+            ProgressMode::Fallback
+        );
+        assert_eq!(
+            progress_decision(true, large, Some(OsStr::new("1"))).0,
+            ProgressMode::Terminal
+        );
+        assert_eq!(
+            progress_decision(false, PROGRESS_MIN_BYTES, Some(OsStr::new("1"))).0,
+            ProgressMode::Disabled
+        );
         for value in [
             None,
             Some(OsStr::new("")),
             Some(OsStr::new("true")),
             Some(OsStr::new("01")),
+            Some(OsStr::new(" 1")),
+            Some(OsStr::new("1 ")),
         ] {
-            assert!(!fallback_enabled(false, large, value));
+            assert_eq!(
+                progress_decision(false, large, value).0,
+                ProgressMode::Disabled
+            );
         }
+    }
+
+    #[test]
+    fn progress_diagnostics_report_inputs_and_reasons() {
+        let large = PROGRESS_MIN_BYTES + 1;
+        for (tty, size, force, expected) in [
+            (false, large, None, "disabled: FERRICP_FORCE_PROGRESS unset"),
+            (
+                false,
+                large,
+                Some("true"),
+                "disabled: FERRICP_FORCE_PROGRESS is not 1",
+            ),
+            (
+                false,
+                large,
+                Some("1"),
+                "enabled: forced via FERRICP_FORCE_PROGRESS=1",
+            ),
+            (true, large, None, "enabled: TTY detected"),
+            (
+                true,
+                PROGRESS_MIN_BYTES,
+                Some("1"),
+                "disabled: file <= 1 MiB",
+            ),
+        ] {
+            let diagnostic = progress_diagnostic(tty, size, force.map(OsStr::new));
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert!(diagnostic.contains(&format!("stderr_terminal={tty}")));
+            assert!(diagnostic.contains(&format!("size={size} bytes, threshold=1048576 bytes")));
+            assert!(diagnostic.contains(&format!(
+                "FERRICP_FORCE_PROGRESS={}",
+                force.map_or("<unset>".to_owned(), |v| format!("{v:?}"))
+            )));
+        }
+    }
+
+    #[test]
+    fn progress_copy_worker() {
+        let Some(dir) = std::env::var_os("FERRICP_TEST_PROGRESS_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let debug = std::env::var_os("FERRICP_TEST_PROGRESS_DEBUG").is_some();
+        assert_eq!(
+            copy(&dir.join("source.zip"), &dir.join("target"), debug).unwrap(),
+            CopyOutcome::Copied
+        );
+    }
+
+    #[test]
+    fn debug_progress_is_visible_only_when_requested() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferricp-progress-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("target")).unwrap();
+        let source = fs::File::create(dir.join("source.zip")).unwrap();
+        for (size, force, debug, expected) in [
+            (
+                PROGRESS_MIN_BYTES + 1,
+                None,
+                true,
+                "disabled: FERRICP_FORCE_PROGRESS unset",
+            ),
+            (
+                PROGRESS_MIN_BYTES + 1,
+                Some(" 1"),
+                true,
+                "disabled: FERRICP_FORCE_PROGRESS is not 1",
+            ),
+            (
+                PROGRESS_MIN_BYTES + 1,
+                Some("1"),
+                true,
+                "enabled: forced via FERRICP_FORCE_PROGRESS=1",
+            ),
+            (
+                PROGRESS_MIN_BYTES,
+                Some("1"),
+                true,
+                "disabled: file <= 1 MiB",
+            ),
+            (PROGRESS_MIN_BYTES + 1, None, false, ""),
+        ] {
+            source.set_len(size).unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "copier::tests::progress_copy_worker",
+                    "--nocapture",
+                ])
+                .env("FERRICP_TEST_PROGRESS_DIR", &dir)
+                .env_remove("FERRICP_FORCE_PROGRESS")
+                .env_remove("FERRICP_TEST_PROGRESS_DEBUG");
+            if let Some(force) = force {
+                command.env("FERRICP_FORCE_PROGRESS", force);
+            }
+            if debug {
+                command.env("FERRICP_TEST_PROGRESS_DEBUG", "1");
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            if debug {
+                assert!(stderr.contains(expected), "{stderr:?}");
+            } else {
+                assert!(stderr.is_empty(), "{stderr:?}");
+            }
+        }
+        drop(source);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

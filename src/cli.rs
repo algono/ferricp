@@ -77,9 +77,12 @@ pub struct SendArgs {
     pub to: Vec<PathBuf>,
     #[command(flatten)]
     pub normalization: NormalizationArgs,
+    /// Show the key and destinations without writing or copying.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
     #[arg(long, hide = true)]
     pub pause_on_exit: bool,
-    /// Print replacement diagnostics to standard error.
+    /// Print progress and replacement diagnostics to standard error.
     #[arg(long)]
     pub debug: bool,
 }
@@ -113,6 +116,11 @@ pub enum Commands {
         /// Check destination availability.
         #[arg(short, long)]
         check: bool,
+    },
+    /// Generate shell completions.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
     /// Print or open the route database location.
     Routes {

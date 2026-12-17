@@ -10,6 +10,7 @@ rust-version = "1.89"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4.6"
 dirs = "6"
 indicatif = "0.17"
 regex = "1"

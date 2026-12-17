@@ -24,6 +24,10 @@ fcp my-project-2026-12-06.zip
 # Override filename normalization with an explicit key
 fcp send my-project.zip --key custom-project
 
+# Preview the key and destination files without writing anything
+fcp my-project.zip --dry-run
+fcp send my-project.zip -n --to W:\Backups
+
 # Pipe generated archive paths directly from garc
 garc | fcp
 
@@ -42,6 +46,7 @@ fcp forget my-project
 ```
 
 Piped input expects one file path per line; directories are rejected. Each accessible target receives an atomic replacement, and unreachable targets are skipped with a warning.
+Dry-run (`-n`) supports the same input, normalization and destination options, includes global targets, and reports when none match. It does not create configuration, lock or route files, update routes, or copy files.
 
 ### Configuration & normalization
 
@@ -77,7 +82,7 @@ Routes are stored in `<data_local_dir>/ferricp/routes.json`. Its optional `globa
 
 Edit `routes.json` only while no `ferricp` process is running. Route updates use an exclusive lock and atomic replacement.
 
-- **`fcp list [key]`:** Orders learned destinations by usage and recency without checking availability by default. Pass `--check` (or `-c`) to probe availability with a 1.5-second timeout per destination.
+- **`fcp list [key]`:** Orders learned destinations by usage and recency without checking availability by default. Pass `--check` (or `-c`) to probe unique displayed destinations concurrently, with a 1.5-second timeout per destination.
 - **`fcp routes`:** Prints the resolved `routes.json` path, even if the file does not exist yet.
 - **`fcp routes --open` (`-o`):** Opens the database location. Windows Explorer selects the file and macOS Finder reveals it when it exists; otherwise they open its parent directory. On Linux and other Unix systems, `xdg-open` is invoked from `PATH` on the containing directory rather than highlighting the file, bypassing shell functions and aliases. The parent directory must exist when the file is absent.
 
@@ -93,6 +98,7 @@ Labels follow the OS language (English or Spanish); pass `--lang en` or `--lang 
 ### Progress under WSL interop
 
 When running `ferricp.exe` under WSL interop, set `FERRICP_FORCE_PROGRESS=1` to opt in to progress output on non-terminal `stderr` for files larger than 1 MiB (other values leave piped `stderr` unchanged).
+Use `--debug` to print the progress decision, terminal detection, file size, and raw environment value to `stderr`.
 
 Pass it only to `ferricp.exe` via `WSLENV` so it does not affect other Windows executables:
 
@@ -108,6 +114,25 @@ case ":${WSLENV:-}:" in
   *:FERRICP_FORCE_PROGRESS:*|*:FERRICP_FORCE_PROGRESS/*:*) ;;
   *) export WSLENV="${WSLENV:+$WSLENV:}FERRICP_FORCE_PROGRESS" ;;
 esac
+```
+
+### Shell completions
+
+Generate completions for the binary name you use (`fcp` or `ferricp`):
+
+```powershell
+# Add to your PowerShell profile
+fcp completions powershell | Out-String | Invoke-Expression
+```
+
+```bash
+# Add to ~/.bashrc
+eval "$(fcp completions bash)"
+```
+
+```zsh
+# Add to ~/.zshrc (after compinit)
+source <(fcp completions zsh)
 ```
 
 ## Installation

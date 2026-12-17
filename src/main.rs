@@ -8,7 +8,7 @@ mod store;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Commands, NormalizationArgs, SendArgs};
+use cli::{Cli, Commands, SendArgs};
 use copier::CopyOutcome;
 use std::{
     io::{self, BufRead, IsTerminal, Write},
@@ -54,6 +54,18 @@ fn main() {
 }
 
 fn run(cli: Cli, status: &mut Status) -> Result<()> {
+    if let Some(Commands::Completions { shell }) = &cli.command {
+        let name = std::env::args_os()
+            .next()
+            .and_then(|path| {
+                PathBuf::from(path)
+                    .file_stem()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "fcp".to_owned());
+        clap_complete::generate(*shell, &mut Cli::command(), name, &mut io::stdout());
+        return Ok(());
+    }
     if let Some(Commands::Routes { open }) = &cli.command {
         let path = Store::new()?.path();
         if *open {
@@ -63,7 +75,16 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         }
         return Ok(());
     }
-    let config = config::load()?;
+    let dry_run = match &cli.command {
+        None => cli.send.dry_run,
+        Some(Commands::Send(args)) => args.dry_run,
+        _ => false,
+    };
+    let config = if dry_run {
+        config::load_read_only()?
+    } else {
+        config::load()?
+    };
     let store = Store::new()?;
     match cli.command {
         None => send(cli.send, &config.normalizer, &store, status),
@@ -101,6 +122,9 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             Ok(())
         }
         Some(Commands::List { key, check }) => list(&store, key.as_deref(), check),
+        Some(Commands::Completions { .. }) => {
+            unreachable!("completions is handled before loading config")
+        }
         Some(Commands::Routes { .. }) => unreachable!("routes is handled before loading config"),
         Some(Commands::Forget { key, target }) => {
             let target = target.map(std::path::absolute).transpose()?;
@@ -152,16 +176,8 @@ fn send(
         .map(std::path::absolute)
         .collect::<io::Result<_>>()?;
     let normalizer = args.normalization.apply(config.clone());
-    if let Some(file) = args.file {
-        send_one(
-            &file,
-            &targets,
-            &args.normalization,
-            &normalizer,
-            store,
-            status,
-            args.debug,
-        )?;
+    if let Some(file) = &args.file {
+        send_one(file, &targets, &args, &normalizer, store, status)?;
     } else if !io::stdin().is_terminal() {
         for line in io::stdin().lock().lines() {
             let line = line.context("Could not read a path from standard input")?;
@@ -171,11 +187,10 @@ fn send(
             if let Err(error) = send_one(
                 Path::new(line.trim()),
                 &targets,
-                &args.normalization,
+                &args,
                 &normalizer,
                 store,
                 status,
-                args.debug,
             ) {
                 eprintln!("Error: {error:#}");
                 status.errors = true;
@@ -191,16 +206,21 @@ fn send(
 fn send_one(
     path: &Path,
     targets: &[PathBuf],
-    args: &NormalizationArgs,
+    args: &SendArgs,
     config: &config::NormalizerConfig,
     store: &Store,
     status: &mut Status,
-    debug: bool,
 ) -> Result<()> {
     validate_source(path)?;
     let path = std::path::absolute(path)?;
-    let key = normalizer::key(&path, config, args.key.as_deref())?;
-    let targets = if targets.is_empty() {
+    let key = normalizer::key(&path, config, args.normalization.key.as_deref())?;
+    let targets = if args.dry_run {
+        let mut routes = store.read_only()?;
+        for target in targets {
+            store::remember(&mut routes, &key, target, false);
+        }
+        destinations(&routes, &key)
+    } else if targets.is_empty() {
         destinations(&store.read()?, &key)
     } else {
         store.update(|routes| {
@@ -210,6 +230,22 @@ fn send_one(
             destinations(routes, &key)
         })?
     };
+    if args.dry_run {
+        println!("[DRY RUN] Key: {key}");
+        if targets.is_empty() {
+            println!("[DRY RUN] No destinations match.");
+        } else {
+            for target in targets {
+                println!(
+                    "[DRY RUN] {}",
+                    target
+                        .join(path.file_name().context("Source has no file name")?)
+                        .display()
+                );
+            }
+        }
+        return Ok(());
+    }
     if targets.is_empty() {
         #[cfg(windows)]
         eprintln!(
@@ -220,7 +256,7 @@ fn send_one(
         status.warnings = true;
     }
     for target in targets {
-        match copier::copy(&path, &target, debug) {
+        match copier::copy(&path, &target, args.debug) {
             Ok(CopyOutcome::Offline) => status.warnings = true,
             Ok(CopyOutcome::Copied | CopyOutcome::SameFile) => {
                 store.update(|routes| {
@@ -276,19 +312,63 @@ fn list_routes(
     key: Option<&str>,
     check: bool,
     output: &mut impl Write,
-    reachable: impl Fn(&Path) -> bool,
+    reachable: impl Fn(&Path) -> bool + Sync,
 ) -> Result<()> {
-    let mut printed = false;
-    for (name, targets) in &routes.projects {
-        if key.is_some_and(|key| key != name) {
-            continue;
+    let projects: Vec<_> = routes
+        .projects
+        .iter()
+        .filter(|(name, _)| key.is_none_or(|key| key == name.as_str()))
+        .map(|(name, targets)| (name, store::sorted_targets(targets)))
+        .collect();
+    let mut checked: Vec<(PathBuf, bool)> = Vec::new();
+    if check {
+        let mut unique: Vec<PathBuf> = Vec::new();
+        let paths = projects
+            .iter()
+            .flat_map(|(_, targets)| targets.iter().map(|target| &target.path))
+            .chain(routes.global_targets.iter().filter(|_| key.is_none()));
+        for path in paths {
+            if !unique
+                .iter()
+                .any(|existing| copier::paths_equal(existing, path))
+            {
+                unique.push(path.clone());
+            }
         }
+        checked = std::thread::scope(|scope| {
+            let handles: Vec<_> = unique
+                .iter()
+                .map(|path| {
+                    let reachable = &reachable;
+                    scope.spawn(move || reachable(path))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .zip(unique.iter())
+                .map(|(handle, path)| {
+                    (
+                        path.clone(),
+                        handle.join().expect("availability probe panicked"),
+                    )
+                })
+                .collect()
+        });
+    }
+    let available = |path: &Path| {
+        checked
+            .iter()
+            .find(|(existing, _)| copier::paths_equal(existing, path))
+            .expect("displayed destination was probed")
+            .1
+    };
+    let mut printed = false;
+    for (name, targets) in &projects {
         if printed {
             writeln!(output)?;
         }
         printed = true;
         writeln!(output, "{name}")?;
-        let targets = store::sorted_targets(targets);
         for (index, target) in targets.iter().enumerate() {
             let connector = if index + 1 == targets.len() {
                 "└── "
@@ -305,7 +385,7 @@ fn list_routes(
                 write!(
                     output,
                     "  {}",
-                    if reachable(&target.path) {
+                    if available(&target.path) {
                         "ONLINE"
                     } else {
                         "OFFLINE"
@@ -331,7 +411,7 @@ fn list_routes(
                 write!(
                     output,
                     "  {}",
-                    if reachable(target) {
+                    if available(target) {
                         "ONLINE"
                     } else {
                         "OFFLINE"
@@ -381,11 +461,10 @@ mod tests {
         send_one(
             &source,
             &[target.clone(), source_dir.clone(), missing],
-            &cli.send.normalization,
+            &cli.send,
             &config::NormalizerConfig::default(),
             &store,
             &mut status,
-            false,
         )
         .unwrap();
         assert!(status.warnings);
@@ -407,11 +486,10 @@ mod tests {
         send_one(
             &source,
             &[],
-            &cli.send.normalization,
+            &cli.send,
             &config::NormalizerConfig::default(),
             &store,
             &mut status,
-            false,
         )
         .unwrap();
         assert!(status.warnings);
@@ -436,6 +514,214 @@ mod tests {
         assert!(Cli::try_parse_from(["fcp", "file.zip", "--to", "backup"]).is_ok());
         let parsed = Cli::try_parse_from(["fcp", "file.zip", "--to", "one", "two"]).unwrap();
         assert_eq!(parsed.send.to.len(), 2);
+        assert!(
+            Cli::try_parse_from([
+                "fcp",
+                "file.zip",
+                "-n",
+                "--key",
+                "explicit",
+                "--no-strip-dates"
+            ])
+            .unwrap()
+            .send
+            .dry_run
+        );
+        assert!(
+            matches!(Cli::try_parse_from(["fcp", "send", "file.zip", "--dry-run", "--to", "backup"]).unwrap().command, Some(Commands::Send(args)) if args.dry_run)
+        );
+    }
+
+    #[test]
+    fn dry_run_does_not_write_routes_or_destinations() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferricp-dry-run-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("project-2026-12-05.zip");
+        fs::write(&source, b"source").unwrap();
+        let store = Store::for_test(dir.join("db"));
+        let explicit = dir.join("not-created");
+        let args = Cli::try_parse_from(["fcp", "-n", "--key", "custom"])
+            .unwrap()
+            .send;
+        let mut status = Status::default();
+        send_one(
+            &source,
+            std::slice::from_ref(&explicit),
+            &args,
+            &config::NormalizerConfig::default(),
+            &store,
+            &mut status,
+        )
+        .unwrap();
+        assert!(!dir.join("db").exists());
+        assert!(!explicit.exists());
+        assert!(validate_source(&dir).is_err());
+        fs::create_dir_all(dir.join("db")).unwrap();
+        let routes_path = store.path();
+        let global = dir.join("global");
+        let learned = dir.join("learned");
+        let mut routes = Routes::default();
+        store::remember(&mut routes, "custom", &learned, false);
+        routes.global_targets.push(global.clone());
+        let original = serde_json::to_vec(&routes).unwrap();
+        fs::write(&routes_path, &original).unwrap();
+        send_one(
+            &source,
+            std::slice::from_ref(&explicit),
+            &args,
+            &config::NormalizerConfig::default(),
+            &store,
+            &mut status,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&routes_path).unwrap(), original);
+        assert!(!dir.join("db").join("routes.lock").exists());
+        assert!(!explicit.exists() && !global.exists() && !learned.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dry_run_stdin_worker() {
+        let Some(dir) = std::env::var_os("FERRICP_TEST_DRY_STDIN_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let store = Store::for_test(dir.join("db"));
+        let args = Cli::try_parse_from(["fcp", "send", "-n", "--no-strip-dates"]).unwrap();
+        let Some(Commands::Send(mut send_args)) = args.command else {
+            panic!("expected send")
+        };
+        if std::env::var_os("FERRICP_TEST_DRY_NO_TARGET").is_none() {
+            send_args.to.push(dir.join("destination"));
+        }
+        let mut status = Status::default();
+        send(
+            send_args,
+            &config::NormalizerConfig::default(),
+            &store,
+            &mut status,
+        )
+        .unwrap();
+        assert!(status.errors);
+    }
+
+    #[test]
+    fn dry_run_stdin_reports_key_and_rejects_directories() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferricp-dry-stdin-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("project-2026-12-05.zip");
+        fs::write(&source, b"source").unwrap();
+        fs::create_dir(dir.join("db")).unwrap();
+        let mut routes = Routes::default();
+        routes.global_targets.push(dir.join("global"));
+        store::remember(
+            &mut routes,
+            "project-2026-12-05",
+            &dir.join("learned"),
+            false,
+        );
+        let original = serde_json::to_vec(&routes).unwrap();
+        fs::write(dir.join("db").join("routes.json"), &original).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::dry_run_stdin_worker", "--nocapture"])
+            .env("FERRICP_TEST_DRY_STDIN_DIR", &dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}\n{}", source.display(), dir.display()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains("[DRY RUN] Key: project-2026-12-05"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(
+                &dir.join("destination")
+                    .join(source.file_name().unwrap())
+                    .display()
+                    .to_string()
+            ),
+            "{stdout}"
+        );
+        for path in ["learned", "global"] {
+            assert!(
+                stdout.contains(
+                    &dir.join(path)
+                        .join(source.file_name().unwrap())
+                        .display()
+                        .to_string()
+                ),
+                "{stdout}"
+            );
+            assert!(!dir.join(path).exists());
+        }
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("Input is a directory")
+        );
+        assert_eq!(
+            fs::read(dir.join("db").join("routes.json")).unwrap(),
+            original
+        );
+        assert!(!dir.join("db").join("routes.lock").exists() && !dir.join("destination").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dry_run_reports_when_no_destinations_match() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferricp-dry-empty-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("project.zip");
+        fs::write(&source, b"source").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::dry_run_stdin_worker", "--nocapture"])
+            .env("FERRICP_TEST_DRY_STDIN_DIR", &dir)
+            .env("FERRICP_TEST_DRY_NO_TARGET", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}\n{}", source.display(), dir.display()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("[DRY RUN] No destinations match.")
+        );
+        assert!(!dir.join("db").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -470,10 +756,10 @@ mod tests {
                 panic!("expected list command");
             };
             assert_eq!(parsed, check);
-            let calls = std::cell::Cell::new(0);
+            let calls = std::sync::atomic::AtomicUsize::new(0);
             let mut output = Vec::new();
             list_routes(&routes, key.as_deref(), parsed, &mut output, |path| {
-                calls.set(calls.get() + 1);
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 path == Path::new("learned")
             })
             .unwrap();
@@ -484,8 +770,64 @@ mod tests {
                 "project\n├── learned  hits: 3\n└── second  hits: 1\n\nGlobal targets\n├── global\n└── second-global\n"
             };
             assert_eq!(output, expected);
-            assert_eq!(calls.get(), if check { 4 } else { 0 });
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                if check { 4 } else { 0 }
+            );
         }
+    }
+
+    #[test]
+    fn list_checks_shared_targets_once_concurrently_in_display_order() {
+        use std::sync::{
+            Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        let mut routes = Routes::default();
+        let target = |path: &str, hits| store::Target {
+            path: path.into(),
+            hits,
+            last_used: 0,
+        };
+        routes.projects.insert(
+            "alpha".into(),
+            vec![target("shared", 1), target("first", 3)],
+        );
+        routes
+            .projects
+            .insert("beta".into(), vec![target("shared", 2)]);
+        routes.global_targets.push("shared".into());
+        let calls = Mutex::new(Vec::new());
+        let started = Condvar::new();
+        let timed_out = AtomicBool::new(false);
+        let mut output = Vec::new();
+        list_routes(&routes, None, true, &mut output, |path| {
+            let mut calls = calls.lock().unwrap();
+            calls.push(path.to_owned());
+            started.notify_all();
+            let (_calls, result) = started
+                .wait_timeout_while(calls, Duration::from_secs(2), |calls| calls.len() < 2)
+                .unwrap();
+            if result.timed_out() {
+                timed_out.store(true, Ordering::SeqCst);
+            }
+            path == Path::new("shared")
+        })
+        .unwrap();
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(!timed_out.load(Ordering::SeqCst));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|path| path.as_path() == Path::new("shared"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "alpha\n├── first  hits: 3  OFFLINE\n└── shared  hits: 1  ONLINE\n\nbeta\n└── shared  hits: 2  ONLINE\n\nGlobal targets\n└── shared  ONLINE\n"
+        );
     }
 
     #[test]

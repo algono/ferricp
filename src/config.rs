@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -58,6 +61,7 @@ pub fn load() -> Result<Config> {
                 file.write_all(contents.as_bytes())
                     .with_context(|| format!("Could not write {}", path.display()))?;
             }
+
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(error).with_context(|| format!("Could not create {}", path.display()));
@@ -68,4 +72,41 @@ pub fn load() -> Result<Config> {
         fs::read_to_string(&path).with_context(|| format!("Could not read {}", path.display()))?;
     toml::from_str(&contents)
         .with_context(|| format!("Invalid configuration in {}", path.display()))
+}
+
+pub fn load_read_only() -> Result<Config> {
+    load_path_read_only(&config_path()?)
+}
+
+fn load_path_read_only(path: &Path) -> Result<Config> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Could not read {}", path.display()));
+        }
+    };
+    toml::from_str(&contents)
+        .with_context(|| format!("Invalid configuration in {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_load_defaults_without_creating_config() {
+        let path = std::env::temp_dir()
+            .join(format!(
+                "ferricp-config-read-only-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .join("config.toml");
+        assert!(load_path_read_only(&path).unwrap().normalizer.strip_dates);
+        assert!(!path.parent().unwrap().exists());
+    }
 }
