@@ -15,7 +15,7 @@
       binaryAssets = {
         x86_64-linux = {
           url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-x86_64.tar.gz";
-          hash = "sha256-REPLACE_WITH_REAL_HASH";
+          hash = "sha256-1yepbpb7SU3juDQBuxpEKI6G44PHuCE9eIMFJ6cQbfg=";
         };
       };
     in
