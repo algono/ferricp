@@ -9,26 +9,61 @@
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+
+      # Updated automatically by .github/workflows/release.yml
+      releaseVersion = "0.2.1";
+      binaryAssets = {
+        x86_64-linux = {
+          url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-x86_64.tar.gz";
+          hash = "sha256-REPLACE_WITH_REAL_HASH";
+        };
+      };
     in
     {
       packages = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-        in
-        {
-          default = pkgs.rustPlatform.buildRustPackage {
+          meta = {
+            description = "Learn and repeat file copies to local and network destinations";
+            homepage = "https://github.com/algono/ferricp";
+            mainProgram = "ferricp";
+          };
+
+          source = pkgs.rustPlatform.buildRustPackage {
             pname = "ferricp";
             version = self.dirtyShortRev or self.shortRev or "dirty";
             src = ./.;
-
             cargoLock.lockFile = ./Cargo.lock;
+            inherit meta;
+          };
 
-            meta = {
-              description = "Learn and repeat file copies to local and network destinations";
-              homepage = "https://github.com/algono/ferricp";
-              mainProgram = "ferricp";
+          binaryPackages = pkgs.lib.optionalAttrs (builtins.hasAttr system binaryAssets) {
+            binary = pkgs.stdenvNoCC.mkDerivation {
+              pname = "ferricp";
+              version = releaseVersion;
+              src = pkgs.fetchurl {
+                inherit (binaryAssets.${system}) url hash;
+              };
+              sourceRoot = ".";
+              dontConfigure = true;
+              dontBuild = true;
+              dontStrip = true;
+              installPhase = ''
+                runHook preInstall
+                install -Dm755 ferricp "$out/bin/ferricp"
+                install -Dm755 fcp "$out/bin/fcp"
+                runHook postInstall
+              '';
+              meta = meta // {
+                platforms = [ system ];
+              };
             };
           };
-        });
+        in
+        {
+          inherit source;
+          default = binaryPackages.binary or source;
+        }
+        // binaryPackages);
     };
 }
