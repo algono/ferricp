@@ -179,7 +179,7 @@ Download the latest Windows archive from [GitHub Releases](https://github.com/al
 
 #### Using Nix (Flakes)
 
-If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux` and `aarch64-linux` (e.g., Raspberry Pi 5 with a 64-bit OS), the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). The `aarch64-linux` binary starts with the v0.3.1 release; until then, and on `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
+If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux` and `aarch64-linux` (e.g., Raspberry Pi 5 with a 64-bit OS), the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). The `aarch64-linux` binary starts with the v0.3.1 release; on older releases and on `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
 
 ```bash
 # Install into your user profile (prebuilt binary on Linux)
