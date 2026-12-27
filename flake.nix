@@ -13,15 +13,15 @@
 
       # Updated automatically by .github/workflows/release.yml
       # An empty hash (no release asset yet) disables that binary package.
-      releaseVersion = "0.3.0";
+      releaseVersion = "0.3.1";
       binaryAssets = {
         x86_64-linux = {
           url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-x86_64.tar.gz";
-          hash = "sha256-WrXsi0XxnGTNcXLn9L28h8VHfTPwx9jQVw4KRAH3Ha0=";
+          hash = "sha256-6sv39SDvwfpqX+AxQbB4t5og5QMvA+LbgejXw4kKaCo=";
         };
         aarch64-linux = {
           url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-aarch64.tar.gz";
-          hash = "";
+          hash = "sha256-oyPvVvmuH8uSjEM91PeYrcSj+Ho2zQIrOGc/QWUoKZY=";
         };
       };
     in
