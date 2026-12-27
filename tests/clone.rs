@@ -108,7 +108,7 @@ fn clone_creates_an_independent_snapshot() {
     let json = sandbox.json();
     assert_eq!(json["projects"]["copy"], json["projects"]["app"]);
     assert_eq!(json["global_targets"][0], "/backup/global");
-    sandbox.ok(&["forget", "app", "--target", "/backup/one"]);
+    sandbox.ok(&["forget", "app", "--target", "/backup/one", "-y"]);
     assert_eq!(sandbox.paths("copy"), ["/backup/one", "/backup/two"]);
 }
 
@@ -123,8 +123,11 @@ fn clone_refuses_unsafe_requests_without_writing() {
         &["clone", "app", "other", "--merge", "--force"],
         "cannot be used",
     );
-    sandbox.fails(&["clone", "app", "copy", "--key", "x"], "cannot be used");
-    sandbox.fails(&["clone", "app"], "required");
+    sandbox.fails(
+        &["clone", "app", "copy", "--key", "x"],
+        "unexpected argument",
+    );
+    sandbox.fails(&["clone", "app"], "a target is required");
     sandbox.fails(&["clone", "app", " "], "must not be empty");
     let (stdout, _) = sandbox.ok(&["clone", "app", "dir/app-2026-12-05.zip", "--force"]);
     assert_eq!(
@@ -153,9 +156,13 @@ fn clone_merges_or_replaces_an_existing_target() {
 #[test]
 fn clone_resolves_files_and_literal_keys() {
     let sandbox = Sandbox::new("resolve");
-    sandbox.ok(&["clone", "/gone/app-2026-12-05.zip", "new-2026-12-05.zip"]);
+    sandbox.ok(&[
+        "clone",
+        "/gone/app-2026-12-05.zip",
+        "gone/new-2026-12-05.zip",
+    ]);
     sandbox.ok(&["clone", "app.v2", "project-2026"]);
-    sandbox.ok(&["clone", "app", "--key", "app.v3"]);
+    sandbox.ok(&["clone", "app", "--target-key", "app.v3"]);
     assert_eq!(sandbox.paths("new"), ["/backup/one", "/backup/two"]);
     assert_eq!(sandbox.paths("project-2026"), ["/backup/dotted"]);
     assert_eq!(sandbox.paths("app.v3"), ["/backup/one", "/backup/two"]);
@@ -168,7 +175,7 @@ fn clone_resolves_files_and_literal_keys() {
 #[test]
 fn clone_dry_run_and_debug_keep_streams_separate() {
     let sandbox = Sandbox::new("dry-run");
-    let args = ["clone", "app-2026-12-05.zip", "copy", "-n"];
+    let args = ["clone", "gone/app-2026-12-05.zip", "copy", "-n"];
     let (stdout, stderr) = sandbox.ok(&args);
     assert_eq!(
         stdout,
@@ -180,8 +187,9 @@ fn clone_dry_run_and_debug_keep_streams_separate() {
     assert_eq!(debug_stdout, stdout);
     for expected in [
         format!("routes={}\n", sandbox.routes_path().display()),
-        "source input=app-2026-12-05.zip key=app (normalized from input path)".to_owned(),
-        "target input=copy key=copy (literal key)".to_owned(),
+        "source input=gone/app-2026-12-05.zip key=app (positional, normalized from input path)"
+            .to_owned(),
+        "target input=copy key=copy (positional, literal key)".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected}\n{stderr}");
     }
@@ -200,15 +208,159 @@ fn forget_and_list_accept_keys_or_missing_files() {
     let (stdout, _) = sandbox.ok(&["list", "gone/app-2026-12-05.zip"]);
     assert!(stdout.starts_with("app\n"), "{stdout}");
 
-    let (stdout, stderr) = sandbox.ok(&["forget", "app.v2"]);
-    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
-    assert_eq!(sandbox.keys(), ["app", "other"]);
-
-    let (stdout, stderr) = sandbox.ok(&["forget", "gone/other-2026-12-05.zip"]);
+    let (stdout, stderr) = sandbox.ok(&["forget", "app.v2", "-y"]);
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        "[FORGET] 'gone/other-2026-12-05.zip' resolved to project 'other'\n"
+        "[FORGOT] Project 'app.v2' (destinations: 1):\n  /backup/dotted\n"
+    );
+    assert_eq!(sandbox.keys(), ["app", "other"]);
+
+    let (stdout, stderr) = sandbox.ok(&["forget", "gone/other-2026-12-05.zip", "-y"]);
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "[FORGET] 'gone/other-2026-12-05.zip' resolved to project 'other'\n\
+         [FORGOT] Project 'other' (destinations: 2):\n  /backup/two/.\n  /backup/three\n"
     );
     assert_eq!(sandbox.keys(), ["app"]);
+}
+
+#[test]
+fn clone_accepts_explicit_source_and_target_flags() {
+    let sandbox = Sandbox::new("flags");
+    let (stdout, stderr) = sandbox.ok(&["clone", "--source-key", "app.v2", "--target-key", "a.v9"]);
+    assert_eq!(stdout, "[CLONED] app.v2 -> a.v9 (destinations: 1)\n");
+    assert_eq!(stderr, "");
+    // The only positional is the target or the source, depending on which side has a flag.
+    sandbox.ok(&["clone", "--source-file", "app-2026-12-05.zip", "first"]);
+    sandbox.ok(&["clone", "app", "--target-file", "second-2026-12-05.zip"]);
+    sandbox.ok(&["clone", "--target-key", "third.zip", "app"]);
+    for key in ["first", "second", "third.zip"] {
+        assert_eq!(sandbox.paths(key), ["/backup/one", "/backup/two"], "{key}");
+    }
+}
+
+#[test]
+fn clone_rejects_conflicting_missing_and_unmatched_flags() {
+    let sandbox = Sandbox::new("conflicts");
+    for args in [
+        &["--source-key", "app", "--source-file", "app.zip", "copy"][..],
+        &["app", "--target-key", "a", "--target-file", "b"],
+        &["app", "copy", "--source-key", "app"],
+        &["app", "copy", "--source-file", "app.zip"],
+        &["app", "copy", "--target-key", "x"],
+        &["app", "copy", "--target-file", "x.zip"],
+    ] {
+        sandbox.fails(&[&["clone"], args].concat(), "cannot be used");
+    }
+    sandbox.fails(&["clone"], "a source is required");
+    sandbox.fails(&["clone", "--target-key", "x"], "a source is required");
+    sandbox.fails(&["clone", "--source-key", "app"], "a target is required");
+    sandbox.fails(
+        &["clone", "app", "copy", "--key", "x"],
+        "unexpected argument",
+    );
+    // A literal source key is never normalized into `app`.
+    sandbox.fails(
+        &["clone", "--source-key", "app.v9", "copy"],
+        "No learned project",
+    );
+    sandbox.fails(
+        &["clone", "--source-file", "nope.zip", "copy"],
+        "No learned project",
+    );
+}
+
+#[test]
+fn clone_requires_confirmation_for_ambiguous_positionals() {
+    let sandbox = Sandbox::new("ambiguous");
+    fs::write(sandbox.0.join("release-2026-12-05"), b"").unwrap();
+    for (args, hint) in [
+        (["app.v9", "copy"], "--source-key <KEY> or --source-file"),
+        (["other", "new.v3"], "--target-key <KEY> or --target-file"),
+        (["app", "release-2026-12-05"], "gives 'release'"),
+    ] {
+        sandbox.fails(&["clone", args[0], args[1]], hint);
+        sandbox.fails(&["clone", args[0], args[1]], "interactive terminal");
+        let (stdout, stderr) = sandbox.ok(&["clone", args[0], args[1], "-n"]);
+        assert!(stdout.starts_with("[DRY RUN] Source key: "), "{stdout}");
+        assert!(
+            stderr.contains("[AMBIGUOUS]") && stderr.contains(hint),
+            "{stderr}"
+        );
+        sandbox.assert_untouched();
+    }
+    // A refusal about a derived key explains where the key came from.
+    sandbox.fails(&["clone", "other", "app.v9"], "gives 'app'");
+}
+
+#[test]
+fn clone_does_not_confirm_paths_or_same_keys() {
+    let sandbox = Sandbox::new("unambiguous");
+    let (stdout, stderr) = sandbox.ok(&["clone", "app", "app.v9", "--force"]);
+    assert!(stdout.starts_with("[SAME KEY / SKIPPED]"), "{stdout}");
+    assert!(stderr.contains("[AMBIGUOUS]"), "{stderr}");
+    sandbox.assert_untouched();
+    for target in ["dir/new.v3", "dir\\new.v3"] {
+        // Backslashes separate components only on Windows, but always mark a path.
+        let (_, stderr) = sandbox.ok(&["clone", "./app.v9", target, "-n"]);
+        assert_eq!(stderr, "", "{target}");
+    }
+    let (_, stderr) = sandbox.ok(&["clone", "./app.v9", "dir/new.v3"]);
+    assert_eq!(stderr, "");
+}
+
+#[test]
+fn forget_requires_yes_without_a_terminal() {
+    let sandbox = Sandbox::new("forget-refuse");
+    sandbox.fails(&["forget", "app"], "--yes (-y)");
+    sandbox.fails(&["forget", "app.v9"], "resolved to project 'app'");
+    sandbox.fails(&["forget", "app.v9"], "--key <KEY> or --file <PATH>");
+    sandbox.fails(&["forget", "app", "-q"], "--yes");
+    sandbox.fails(&["forget"], "required");
+    sandbox.fails(&["forget", "app", "--key", "app"], "cannot be used");
+    sandbox.fails(&["forget", "app", "--file", "app.zip"], "cannot be used");
+    sandbox.fails(
+        &["forget", "--key", "app", "--file", "app.zip"],
+        "cannot be used",
+    );
+}
+
+#[test]
+fn forget_skips_confirmation_when_nothing_matches() {
+    let sandbox = Sandbox::new("forget-nothing");
+    for args in [
+        &["nope"][..],
+        &["--key", "app.v9"],
+        &["--file", "nope.zip"],
+        &["app", "--target", "/backup/nope"],
+        &["nope", "-y", "-q"],
+    ] {
+        let (stdout, stderr) = sandbox.ok(&[&["forget"], args].concat());
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(stderr.contains("Nothing matched"), "{args:?} {stderr}");
+        sandbox.assert_untouched();
+    }
+}
+
+#[test]
+fn forget_reports_only_what_it_removes() {
+    let sandbox = Sandbox::new("forget-remove");
+    let (stdout, stderr) = sandbox.ok(&["forget", "app", "--target", "/backup/one", "--yes"]);
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "[FORGOT] From project 'app' (destinations: 1):\n  /backup/one\n"
+    );
+    assert_eq!(sandbox.paths("app"), ["/backup/two"]);
+    let (_, stderr) = sandbox.ok(&["forget", "app", "--target", "/backup/two", "-y"]);
+    assert!(stderr.contains("no destinations left"), "{stderr}");
+    assert_eq!(sandbox.keys(), ["app.v2", "other"]);
+
+    let (stdout, stderr) = sandbox.ok(&["forget", "--file", "gone/other-2026-12-05.zip", "-yq"]);
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+    assert_eq!(sandbox.keys(), ["app.v2"]);
+    sandbox.ok(&["forget", "--key", "app.v2", "-y", "--quiet"]);
+    assert!(sandbox.keys().is_empty());
 }

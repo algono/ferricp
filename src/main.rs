@@ -5,12 +5,14 @@ mod normalizer;
 mod opener;
 mod platform;
 mod project;
+mod prompt;
 mod store;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Commands, SendArgs};
 use copier::CopyOutcome;
+use prompt::Prompt;
 use std::{
     io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -26,6 +28,11 @@ struct Status {
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(Commands::Clone(args)) = &cli.command
+        && let Err(error) = args.inputs()
+    {
+        error.exit();
+    }
     let pause = match &cli.command {
         None => cli.send.pause_on_exit,
         Some(Commands::Send(args)) => args.pause_on_exit,
@@ -134,38 +141,20 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         Some(Commands::List { key, check }) => {
             list(&store, key.as_deref(), &config.normalizer, check)
         }
-        Some(Commands::Clone(args)) => {
-            project::clone(&args, &config.normalizer, &store, &mut io::stdout())
-        }
+        Some(Commands::Clone(args)) => project::clone(
+            &args,
+            &config.normalizer,
+            &store,
+            &mut io::stdout(),
+            &mut stdin_prompt(),
+        ),
         Some(Commands::Completions { .. }) => {
             unreachable!("completions is handled before loading config")
         }
         Some(Commands::Routes { .. }) => unreachable!("routes is handled before loading config"),
         Some(Commands::Config { .. }) => unreachable!("config is handled before loading config"),
-        Some(Commands::Forget { key, target }) => {
-            let target = target.map(std::path::absolute).transpose()?;
-            store.update(|routes| {
-                let key = match project::find(routes, &key, &config.normalizer) {
-                    Some(found) => {
-                        if found != key {
-                            eprintln!("[FORGET] '{key}' resolved to project '{found}'");
-                        }
-                        found
-                    }
-                    None => key,
-                };
-                if let Some(target) = target {
-                    if let Some(targets) = routes.projects.get_mut(&key) {
-                        targets.retain(|entry| !copier::paths_equal(&entry.path, &target));
-                        if targets.is_empty() {
-                            routes.projects.remove(&key);
-                        }
-                    }
-                } else {
-                    routes.projects.remove(&key);
-                }
-            })?;
-            Ok(())
+        Some(Commands::Forget(args)) => {
+            project::forget(&args, &config.normalizer, &store, &mut stdin_prompt())
         }
         #[cfg(windows)]
         Some(Commands::InstallMenu {
@@ -174,6 +163,14 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         }) => platform::install_menu(classic_win11, lang),
         #[cfg(windows)]
         Some(Commands::UninstallMenu) => platform::uninstall_menu(),
+    }
+}
+
+fn stdin_prompt() -> Prompt<io::StdinLock<'static>, io::Stderr> {
+    Prompt {
+        is_tty: io::stdin().is_terminal(),
+        reader: io::stdin().lock(),
+        err: io::stderr(),
     }
 }
 

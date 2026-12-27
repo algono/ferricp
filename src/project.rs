@@ -1,14 +1,18 @@
-//! Project-key-or-file resolution and the `clone` command.
+//! Project-key-or-file resolution and the `clone` and `forget` commands.
 
 use crate::{
-    cli::CloneArgs,
+    cli::{CloneArgs, ForgetArgs, Input},
     config::NormalizerConfig,
     copier::paths_equal,
     normalizer,
+    prompt::Prompt,
     store::{self, Routes, Store, Target},
 };
 use anyhow::{Result, bail};
-use std::{io::Write, path::Path};
+use std::{
+    io::{BufRead, Write},
+    path::{Path, PathBuf},
+};
 
 /// Finds the learned project named by `input`: the literal key first, then the key derived from
 /// `input` as a file name or path, which does not need to exist.
@@ -21,23 +25,100 @@ pub fn find(routes: &Routes, input: &str, config: &NormalizerConfig) -> Option<S
         .filter(|key| routes.projects.contains_key(key))
 }
 
-/// Resolves the key to clone into, which may not exist yet, and describes how it was resolved.
-fn target_key(
-    routes: &Routes,
-    input: &str,
-    config: &NormalizerConfig,
-) -> Result<(String, &'static str)> {
-    if routes.projects.contains_key(input) {
-        return Ok((input.to_owned(), "literal match"));
+struct Resolved {
+    key: String,
+    origin: &'static str,
+    /// Why the user may have meant another key, if so.
+    ambiguity: Option<String>,
+}
+
+impl Resolved {
+    fn new(key: String, origin: &'static str) -> Self {
+        Self {
+            key,
+            origin,
+            ambiguity: None,
+        }
     }
-    let path = Path::new(input);
-    if input.contains(['/', '\\']) || path.extension().is_some() || path.is_file() {
-        Ok((
+}
+
+/// Whether deriving `key` from the positional `input` may not be what the user meant: it changed
+/// the value, and nothing in it says that it is a path.
+fn is_ambiguous(input: &str, key: &str) -> bool {
+    input != key && !input.contains(['/', '\\'])
+}
+
+fn resolve_source(routes: &Routes, input: Input, config: &NormalizerConfig) -> Result<Resolved> {
+    const HINT: &str = "see `list` for the known keys";
+    match input {
+        Input::Key(key) => {
+            if !routes.projects.contains_key(key) {
+                bail!("No learned project has the key '{key}' given by --source-key; {HINT}");
+            }
+            Ok(Resolved::new(key.to_owned(), "--source-key"))
+        }
+        Input::File(path) => {
+            let key = normalizer::key(path, config, None)?;
+            if !routes.projects.contains_key(&key) {
+                bail!(
+                    "No learned project matches --source-file '{}' (key '{key}'); {HINT}",
+                    path.display()
+                );
+            }
+            Ok(Resolved::new(key, "--source-file"))
+        }
+        Input::Positional(input) => {
+            let Some(key) = find(routes, input, config) else {
+                bail!("No learned project matches source '{input}'; {HINT}");
+            };
+            if key == input {
+                return Ok(Resolved::new(key, "positional, literal match"));
+            }
+            let ambiguity = is_ambiguous(input, &key).then(|| {
+                format!(
+                    "[AMBIGUOUS] Source '{input}' is not a learned key; read as a file name it \
+                     gives '{key}'. Use --source-key <KEY> or --source-file <PATH> to be explicit."
+                )
+            });
+            Ok(Resolved {
+                key,
+                origin: "positional, normalized from input path",
+                ambiguity,
+            })
+        }
+    }
+}
+
+/// Resolves the key to clone into, which may not exist yet.
+fn resolve_target(routes: &Routes, input: Input, config: &NormalizerConfig) -> Result<Resolved> {
+    match input {
+        Input::Key(key) => Ok(Resolved::new(explicit_key(key, config)?, "--target-key")),
+        Input::File(path) => Ok(Resolved::new(
             normalizer::key(path, config, None)?,
-            "normalized from input path",
-        ))
-    } else {
-        Ok((explicit_key(input, config)?, "literal key"))
+            "--target-file",
+        )),
+        Input::Positional(input) => {
+            if routes.projects.contains_key(input) {
+                return Ok(Resolved::new(input.to_owned(), "positional, literal match"));
+            }
+            let path = Path::new(input);
+            if !(input.contains(['/', '\\']) || path.extension().is_some() || path.is_file()) {
+                let key = explicit_key(input, config)?;
+                return Ok(Resolved::new(key, "positional, literal key"));
+            }
+            let key = normalizer::key(path, config, None)?;
+            let ambiguity = is_ambiguous(input, &key).then(|| {
+                format!(
+                    "[AMBIGUOUS] Target '{input}' is not a learned key; read as a file name it \
+                     gives '{key}'. Use --target-key <KEY> or --target-file <PATH> to be explicit."
+                )
+            });
+            Ok(Resolved {
+                key,
+                origin: "positional, normalized from input path",
+                ambiguity,
+            })
+        }
     }
 }
 
@@ -62,28 +143,13 @@ enum Action {
 }
 
 /// Applies the clone to `routes`; the flag tells whether they changed.
-fn apply(routes: &mut Routes, args: &CloneArgs, config: &NormalizerConfig) -> Result<(Plan, bool)> {
-    let input = &args.source;
-    let Some(source) = find(routes, input, config) else {
-        bail!("No learned project matches source '{input}'; see `list` for the known keys");
-    };
-    if args.debug {
-        let origin = if source == *input {
-            "literal match"
-        } else {
-            "normalized from input path"
-        };
-        eprintln!("[debug clone] source input={input} key={source} ({origin})");
-    }
-    let (input, (target, origin)) = match (&args.normalization.key, &args.target) {
-        (Some(key), _) => (key, (explicit_key(key, config)?, "explicit --key")),
-        (None, Some(input)) => (input, target_key(routes, input, config)?),
-        (None, None) => bail!("A target project is required"),
-    };
-    if args.debug {
-        eprintln!("[debug clone] target input={input} key={target} ({origin})");
-    }
-
+fn apply(
+    routes: &mut Routes,
+    args: &CloneArgs,
+    source: &str,
+    target: &str,
+) -> Result<(Plan, bool)> {
+    let (source, target) = (source.to_owned(), target.to_owned());
     let copied = routes.projects[&source].clone();
     let (action, targets, changed) = if source == target {
         (Action::SameKey, copied, false)
@@ -127,16 +193,65 @@ pub fn clone(
     config: &NormalizerConfig,
     store: &Store,
     output: &mut impl Write,
+    prompt: &mut Prompt<impl BufRead, impl Write>,
 ) -> Result<()> {
-    let config = args.normalization.apply(config.clone());
+    let config = args.strip.apply(config.clone());
+    let (source_input, target_input) = args.inputs()?;
     if args.debug {
         crate::debug_paths(store)?;
     }
-    let plan = if args.dry_run {
-        apply(&mut store.read_only()?, args, &config)?.0
+    // Resolved from a snapshot, so that the route lock is not held while waiting for an answer.
+    let mut routes = if args.dry_run {
+        store.read_only()?
     } else {
-        store.try_update(|routes| apply(routes, args, &config))?
+        store.read()?
     };
+    let source = resolve_source(&routes, source_input, &config)?;
+    if args.debug {
+        debug_resolution("source", source_input, &source);
+    }
+    let target = resolve_target(&routes, target_input, &config)?;
+    if args.debug {
+        debug_resolution("target", target_input, &target);
+    }
+    let ambiguities: Vec<String> = [source.ambiguity, target.ambiguity]
+        .into_iter()
+        .flatten()
+        .collect();
+    let (source, target) = (source.key, target.key);
+    let planned = apply(&mut routes, args, &source, &target);
+    // A refusal such as "already exists", or a skip, may name a key the user did not type, so
+    // explain it even when there is nothing to confirm.
+    if args.dry_run || planned.is_err() || source == target {
+        for ambiguity in &ambiguities {
+            writeln!(prompt.err, "{ambiguity}")?;
+        }
+    }
+    let mut plan = planned?.0;
+    if !args.dry_run {
+        // Cloning a project onto itself never writes, so there is nothing to confirm.
+        if !ambiguities.is_empty() && source != target {
+            let explanation = ambiguities.join("\n");
+            if !prompt.is_tty {
+                bail!(
+                    "Confirmation requires an interactive terminal; nothing was written.\n\
+                     {explanation}"
+                );
+            }
+            writeln!(prompt.err, "{explanation}")?;
+            if !prompt.confirm(&format!("Clone '{source}' into '{target}'?"))? {
+                bail!("Aborted; nothing was written");
+            }
+        }
+        plan = store.try_update(|routes| {
+            if resolve_source(routes, source_input, &config)?.key != source
+                || resolve_target(routes, target_input, &config)?.key != target
+            {
+                bail!("The route database changed meanwhile; nothing was written, try again");
+            }
+            apply(routes, args, &source, &target)
+        })?;
+    }
     let Plan {
         source,
         target,
@@ -173,6 +288,176 @@ pub fn clone(
             output,
             "[{label}] {source} -> {target} (destinations: {})",
             targets.len()
+        )?;
+    }
+    Ok(())
+}
+
+fn debug_resolution(side: &str, input: Input, resolved: &Resolved) {
+    let input = match input {
+        Input::Positional(value) | Input::Key(value) => value.to_owned(),
+        Input::File(path) => path.display().to_string(),
+    };
+    eprintln!(
+        "[debug clone] {side} input={input} key={} ({})",
+        resolved.key, resolved.origin
+    );
+}
+
+/// The destinations that forgetting would remove, or `None` if nothing matches.
+fn removal(routes: &Routes, key: &str, target: Option<&Path>) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> = store::sorted_targets(routes.projects.get(key)?)
+        .into_iter()
+        .map(|entry| entry.path)
+        .filter(|path| target.is_none_or(|target| paths_equal(path, target)))
+        .collect();
+    (target.is_none() || !paths.is_empty()).then_some(paths)
+}
+
+fn write_paths(output: &mut impl Write, paths: &[PathBuf]) -> std::io::Result<()> {
+    for path in paths {
+        writeln!(output, "  {}", path.display())?;
+    }
+    Ok(())
+}
+
+pub fn forget(
+    args: &ForgetArgs,
+    config: &NormalizerConfig,
+    store: &Store,
+    prompt: &mut Prompt<impl BufRead, impl Write>,
+) -> Result<()> {
+    let config = args.strip.apply(config.clone());
+    let target = args.target.as_ref().map(std::path::absolute).transpose()?;
+    let target = target.as_deref();
+    // A snapshot: the route lock must not be held while waiting for an answer.
+    let routes = store.read()?;
+    // `note` says how the key was derived; `hint` how to avoid an unintended derivation.
+    let (key, note, hint) = match args.project() {
+        Input::Key(key) => (key.to_owned(), None, None),
+        Input::File(path) => {
+            let key = normalizer::key(path, &config, None)?;
+            let note = format!("[FORGET] '{}' resolved to project '{key}'", path.display());
+            (key, Some(note), None)
+        }
+        Input::Positional(input) => {
+            let key = find(&routes, input, &config).unwrap_or_else(|| input.to_owned());
+            let note =
+                (key != input).then(|| format!("[FORGET] '{input}' resolved to project '{key}'"));
+            let hint = is_ambiguous(input, &key).then(|| {
+                format!(
+                    "[AMBIGUOUS] '{input}' is not a learned key and was read as a file name. \
+                     Use --key <KEY> or --file <PATH> to be explicit."
+                )
+            });
+            (key, note, hint)
+        }
+    };
+    let explanation: Vec<String> = [note, hint].into_iter().flatten().collect();
+    let nothing_matched = |routes: &Routes| match target {
+        Some(target) if routes.projects.contains_key(&key) => format!(
+            "[FORGET] Nothing matched: project '{key}' has no destination {}",
+            target.display()
+        ),
+        _ => format!("[FORGET] Nothing matched: there is no project '{key}'"),
+    };
+    let Some(listed) = removal(&routes, &key, target) else {
+        for line in &explanation {
+            writeln!(prompt.err, "{line}")?;
+        }
+        writeln!(prompt.err, "{}", nothing_matched(&routes))?;
+        return Ok(());
+    };
+
+    if !args.yes {
+        if !prompt.is_tty {
+            let mut message = "Confirmation requires an interactive terminal or --yes (-y); \
+                               nothing was removed"
+                .to_owned();
+            for line in &explanation {
+                message.push('\n');
+                message.push_str(line);
+            }
+            bail!(message);
+        }
+        for line in &explanation {
+            writeln!(prompt.err, "{line}")?;
+        }
+        let scope = if target.is_some() {
+            "only the --target destination of"
+        } else {
+            "the whole"
+        };
+        writeln!(
+            prompt.err,
+            "[FORGET] This removes {scope} project '{key}' (destinations: {}):",
+            listed.len()
+        )?;
+        write_paths(&mut prompt.err, &listed)?;
+        if target.is_some() && listed.len() == routes.projects[&key].len() {
+            writeln!(
+                prompt.err,
+                "[FORGET] No destinations would be left, so the project is removed too."
+            )?;
+        }
+        if !prompt.confirm("Proceed?")? {
+            bail!("Aborted; nothing was removed");
+        }
+    }
+
+    let removed = store.try_update(|routes| {
+        let Some(paths) = removal(routes, &key, target) else {
+            return Ok((Err(nothing_matched(routes)), false));
+        };
+        // What was confirmed must still be what gets removed; the order may differ.
+        if !args.yes
+            && (paths.len() != listed.len() || !paths.iter().all(|path| listed.contains(path)))
+        {
+            bail!("Project '{key}' changed meanwhile; nothing was removed, try again");
+        }
+        let project_removed = match (target, routes.projects.get_mut(&key)) {
+            (Some(target), Some(entries)) => {
+                entries.retain(|entry| !paths_equal(&entry.path, target));
+                entries.is_empty()
+            }
+            _ => true,
+        };
+        if project_removed {
+            routes.projects.remove(&key);
+        }
+        Ok((Ok((paths, project_removed)), true))
+    })?;
+    let (paths, project_removed) = match removed {
+        Ok(removed) => removed,
+        Err(message) => {
+            writeln!(prompt.err, "{message}")?;
+            return Ok(());
+        }
+    };
+    if args.quiet {
+        return Ok(());
+    }
+    // An interactive user has already read the explanation.
+    if args.yes {
+        for line in &explanation {
+            writeln!(prompt.err, "{line}")?;
+        }
+    }
+    let from = if target.is_some() {
+        "From project"
+    } else {
+        "Project"
+    };
+    writeln!(
+        prompt.err,
+        "[FORGOT] {from} '{key}' (destinations: {}):",
+        paths.len()
+    )?;
+    write_paths(&mut prompt.err, &paths)?;
+    if target.is_some() && project_removed {
+        writeln!(
+            prompt.err,
+            "[FORGOT] Project '{key}' had no destinations left and was removed"
         )?;
     }
     Ok(())
@@ -222,11 +507,158 @@ mod tests {
             ("some/project-2026-12-05", "project"),
         ] {
             assert_eq!(
-                target_key(&routes, input, &config).unwrap().0,
+                resolve_target(&routes, Input::Positional(input), &config)
+                    .unwrap()
+                    .key,
                 expected,
                 "{input}"
             );
         }
-        assert!(target_key(&routes, "  ", &config).is_err());
+        assert!(resolve_target(&routes, Input::Positional("  "), &config).is_err());
+    }
+
+    use crate::cli::{Cli, Commands};
+    use clap::Parser;
+    use std::{
+        fs,
+        io::{BufReader, Read},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    /// Answers a prompt after running `meanwhile`, as another process would while we wait.
+    struct Answer<F: FnMut()> {
+        text: &'static [u8],
+        meanwhile: F,
+    }
+
+    impl<F: FnMut()> Read for Answer<F> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            (self.meanwhile)();
+            self.text.read(buffer)
+        }
+    }
+
+    fn sandbox(name: &str) -> (PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!(
+            "ferricp-prompt-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Store::for_test(dir.clone());
+        store
+            .update(|routes| store::remember(routes, "app", Path::new("one"), false))
+            .unwrap();
+        (dir, store)
+    }
+
+    /// Runs `clone` or `forget` at an interactive prompt, returning the diagnostics.
+    fn interact(
+        store: &Store,
+        args: &[&str],
+        answer: &'static str,
+        meanwhile: impl FnMut(),
+    ) -> (Result<()>, String) {
+        let config = NormalizerConfig::default();
+        let mut prompt = Prompt {
+            is_tty: true,
+            reader: BufReader::new(Answer {
+                text: answer.as_bytes(),
+                meanwhile,
+            }),
+            err: Vec::new(),
+        };
+        let result = match Cli::try_parse_from(args).unwrap().command {
+            Some(Commands::Clone(args)) => {
+                clone(&args, &config, store, &mut Vec::new(), &mut prompt)
+            }
+            Some(Commands::Forget(args)) => forget(&args, &config, store, &mut prompt),
+            _ => panic!("expected clone or forget"),
+        };
+        (result, String::from_utf8(prompt.err).unwrap())
+    }
+
+    #[test]
+    fn declining_leaves_routes_untouched() {
+        let (dir, store) = sandbox("decline");
+        let original = fs::read(store.path()).unwrap();
+        for args in [
+            &["fcp", "forget", "app"][..],
+            &["fcp", "clone", "app.v9", "copy"],
+        ] {
+            for answer in ["n\n", "\n", ""] {
+                let (result, err) = interact(&store, args, answer, || {});
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Aborted"), "{error}");
+                assert!(err.contains("[y/N]"), "{err}");
+                assert_eq!(fs::read(store.path()).unwrap(), original);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accepting_applies_the_listed_change() {
+        let (dir, store) = sandbox("accept");
+        let (result, err) = interact(&store, &["fcp", "clone", "app.v9", "copy"], "y\n", || {});
+        result.unwrap();
+        assert!(err.contains("Clone 'app' into 'copy'? [y/N]"), "{err}");
+        let (result, err) = interact(&store, &["fcp", "forget", "app.v9"], "YES\n", || {});
+        result.unwrap();
+        for expected in [
+            "resolved to project 'app'",
+            "--key <KEY>",
+            "the whole project 'app'",
+            "Proceed? [y/N]",
+            "[FORGOT] Project 'app' (destinations: 1):\n  one\n",
+        ] {
+            assert!(err.contains(expected), "{expected}\n{err}");
+        }
+        let routes = store.read().unwrap();
+        assert_eq!(routes.projects.keys().collect::<Vec<_>>(), ["copy"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn changes_made_while_prompting_are_not_overwritten() {
+        let (dir, store) = sandbox("concurrent");
+        // Updating from inside the prompt would deadlock if the lock were held.
+        let (result, _) = interact(&store, &["fcp", "forget", "app"], "y\n", || {
+            store
+                .update(|routes| store::remember(routes, "app", Path::new("two"), false))
+                .unwrap();
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("changed meanwhile")
+        );
+        assert_eq!(store.read().unwrap().projects["app"].len(), 2);
+
+        let (result, _) = interact(&store, &["fcp", "clone", "app.v9", "copy"], "y\n", || {
+            store
+                .update(|routes| store::remember(routes, "app.v9", Path::new("three"), false))
+                .unwrap();
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("changed meanwhile")
+        );
+        assert!(!store.read().unwrap().projects.contains_key("copy"));
+
+        let (result, err) = interact(&store, &["fcp", "forget", "--key", "app"], "y\n", || {
+            store
+                .update(|routes| routes.projects.remove("app"))
+                .unwrap();
+        });
+        result.unwrap();
+        assert!(err.contains("Nothing matched"), "{err}");
+        assert!(!err.contains("[FORGOT]"), "{err}");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

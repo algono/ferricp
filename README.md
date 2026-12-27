@@ -7,7 +7,7 @@
 - **Learned routing:** Remembers destination paths by normalized filename and orders them by usage and recency.
 - **Safe, atomic copies:** Uses an exclusive lock for route updates and atomic replacement on each accessible destination, skipping unreachable targets with a warning.
 - **Pipeline-ready:** Reads one file path per line from `stdin` (rejecting directories), so you can pipe output directly from tools like `garc | fcp`.
-- **Configurable normalization:** Strips dates, semver, duplicate markers, and optionally git hashes, with per-command overrides (`--strip-*` / `--no-strip-*`) or explicit keys (`--key`).
+- **Configurable normalization:** Strips dates, semver, duplicate markers, and optionally git hashes, with per-command overrides (`--strip-*` / `--no-strip-*`) or explicit keys.
 - **Fast route inspection:** Lists learned routes immediately without network/filesystem probes (opt-in via `--check` / `-c`) and locates or opens `routes.json` (`fcp routes`) and `config.toml` (`fcp config`) cross-platform.
 - **Optional Windows Explorer integration:** Adds per-user context menu entries (English or Spanish) to paste-and-remember and redistribute files.
 - **WSL progress fallback:** Supports opt-in progress output on non-terminal `stderr` for large files via `FERRICP_FORCE_PROGRESS=1`.
@@ -39,6 +39,7 @@ fcp list --check
 # Copy a project's destinations to another project (see below)
 fcp clone my-project other-project
 fcp clone my-project-2026-12-05.zip other-project --dry-run
+fcp clone --source-file my-project-2026-12-05.zip --target-key other-project.v2
 
 # Print or open the resolved routes.json path
 fcp routes
@@ -48,9 +49,12 @@ fcp routes --open
 fcp config
 fcp config --open
 
-# Forget a single destination or an entire project
+# Forget a single destination or an entire project (lists it and asks first)
 fcp forget my-project --target W:\Backups
 fcp forget my-project
+
+# Skip the confirmation; add -q to also silence the report
+fcp forget --key my-project -y
 ```
 
 Piped input expects one file path per line; directories are rejected. Each accessible target receives an atomic replacement, and unreachable targets are skipped with a warning.
@@ -60,11 +64,32 @@ To troubleshoot, add `--debug` to `fcp`, `fcp send`, `fcp paste-remember` or `fc
 
 ### Project keys, file names and cloning
 
-`list`, `forget` and `clone` accept a project key or a file name/path, which does not need to exist. An exact key wins (so `app.v2` works); otherwise the key is derived from the argument using your normalization settings. Note that if there is no `app.v2` project, `app.v2` is read as a file name and matches `app`; `forget` reports on `stderr` when it uses a derived key.
+`list`, `forget` and `clone` accept a project key or a file name/path, which does not need to exist. An exact key wins (so `app.v2` works); otherwise the key is derived from the argument using your normalization settings. Note that if there is no `app.v2` project, `app.v2` is read as a file name and matches `app`; `forget` and `clone` point this out, and ask before acting on it (unless `forget` is given `--yes`).
 
-`fcp clone <source> <target>` copies the source's destinations, including their usage statistics, to the target. It is a one-time independent copy, not an alias: later changes to the source do not propagate. A new `<target>` is normalized only if it has a path separator or an extension, or names an existing file; use `fcp clone <source> --key <name>` to set an exact key such as `app.v3`.
+To say exactly what you mean, use these flags instead of the positional argument. A `*-key` flag takes the key literally; a `*-file` flag always derives it from the file name or path.
 
-An existing target is left alone unless you pass `--merge` (add the missing destinations) or `--force` (replace them all). `clone` also supports `--dry-run` (`-n`), `--debug` and the normalization flags below.
+| Command | Literal key | Derived from a file |
+| :--- | :--- | :--- |
+| `forget` | `--key KEY` | `--file PATH` |
+| `clone` (source) | `--source-key KEY` | `--source-file PATH` |
+| `clone` (target) | `--target-key KEY` | `--target-file PATH` |
+
+#### Cloning
+
+`fcp clone <source> <target>` copies the source's destinations, including their usage statistics, to the target. It is a one-time independent copy, not an alias: later changes to the source do not propagate. A new positional `<target>` is normalized only if it has a path separator or an extension, or names an existing file; use `--target-key` to set an exact key such as `app.v3`. When one side is given by a flag, the single positional argument is the other side.
+
+`clone` asks for `[y/N]` confirmation when a positional argument without a path separator (`/` or `\`) is normalized into a different key, such as `app.v2` or `app-2026-12-05.zip` becoming `app`. Without an interactive terminal it fails without writing, so scripts should use the flags above. `--dry-run` (`-n`) never prompts and prints the warning to `stderr`. Nothing is asked when source and target are the same project, since nothing would be written.
+
+An existing target is left alone unless you pass `--merge` (add the missing destinations) or `--force` (replace them all). `clone` also supports `--debug` and the normalization flags below.
+
+#### Forgetting
+
+`fcp forget` lists the project and the destinations it would remove (only the matching one with `--target DIR`), then asks for `[y/N]` confirmation. Removing a project's last destination removes the project too.
+
+- **`--yes` (`-y`):** Skips the confirmation, and is required without an interactive terminal. What was removed is still printed to `stderr`.
+- **`--quiet` (`-q`):** Does not print what was removed; only accepted together with `--yes`.
+
+If nothing matches, `forget` says so on `stderr`, does not prompt and exits successfully. Declining the confirmation exits with an error. `forget` also accepts the normalization flags below.
 
 ### Configuration & normalization
 
@@ -81,7 +106,7 @@ strip_git_hashes = false
 - **`fcp config`:** Prints the resolved `config.toml` path without creating or reading the file, even if it is missing or invalid.
 - **`fcp config --open` (`-o`):** Opens the configuration location using the same platform-specific behavior and parent-directory requirement as `fcp routes --open` below.
 
-Override any rule for a single command using its `--strip-*` or `--no-strip-*` flag, or pass `--key NAME` to bypass filename normalization altogether:
+Override any rule for a single command using its `--strip-*` or `--no-strip-*` flag, or pass an explicit key to bypass filename normalization altogether (`--key NAME` for `send` and `paste-remember`; see above for `clone` and `forget`):
 
 | Config key | Default | CLI override flags |
 | :--- | :--- | :--- |

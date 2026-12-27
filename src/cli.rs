@@ -1,8 +1,8 @@
 use crate::config::NormalizerConfig;
 #[cfg(windows)]
 use clap::ValueEnum;
-use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
+use clap::{ArgGroup, Args, Parser, Subcommand, error::ErrorKind};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -23,6 +23,19 @@ pub struct NormalizationArgs {
     /// Use an exact project key instead of deriving one from the filename.
     #[arg(long)]
     pub key: Option<String>,
+    #[command(flatten)]
+    pub strip: StripArgs,
+}
+
+impl NormalizationArgs {
+    pub fn apply(&self, config: NormalizerConfig) -> NormalizerConfig {
+        self.strip.apply(config)
+    }
+}
+
+// A plain comment: clap would turn a doc comment here into the flattening command's help.
+#[derive(Clone, Args)]
+pub struct StripArgs {
     #[arg(long, conflicts_with = "no_strip_dates")]
     pub strip_dates: bool,
     #[arg(long, conflicts_with = "strip_dates")]
@@ -41,7 +54,7 @@ pub struct NormalizationArgs {
     pub no_strip_git_hashes: bool,
 }
 
-impl NormalizationArgs {
+impl StripArgs {
     pub fn apply(&self, mut config: NormalizerConfig) -> NormalizerConfig {
         fn choose(on: bool, off: bool) -> Option<bool> {
             if on {
@@ -87,16 +100,45 @@ pub struct SendArgs {
     pub debug: bool,
 }
 
+/// How the user named a project.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    /// Positional value: a literal key, or a file name/path to derive one from.
+    Positional(&'a str),
+    /// A literal key.
+    Key(&'a str),
+    /// A file name or path to derive the key from.
+    File(&'a Path),
+}
+
 #[derive(Args)]
 pub struct CloneArgs {
     /// Project key to copy from, or a file name/path it is derived from.
-    pub source: String,
+    ///
+    /// An exact key wins; otherwise the key is derived from the value. Deriving a different key
+    /// from a value without a path separator asks for confirmation.
+    #[arg(value_name = "SOURCE")]
+    pub source: Option<String>,
     /// Project key to copy to, or a file name/path to derive it from.
     ///
     /// An existing key is used as is. Otherwise, a value with a path separator or an extension,
-    /// or naming an existing file, is normalized; use --key to keep such a value literal.
-    #[arg(required_unless_present = "key", conflicts_with = "key")]
+    /// or naming an existing file, is normalized; without a path separator, a normalization that
+    /// changes the value asks for confirmation. With --source-key or --source-file, the only
+    /// positional value is the target.
+    #[arg(value_name = "TARGET")]
     pub target: Option<String>,
+    /// Copy from exactly this project key, instead of <SOURCE>.
+    #[arg(long, value_name = "KEY", conflicts_with = "source_file")]
+    pub source_key: Option<String>,
+    /// Copy from the key derived from this file name/path, instead of <SOURCE>.
+    #[arg(long, value_name = "PATH")]
+    pub source_file: Option<PathBuf>,
+    /// Copy to exactly this project key, instead of <TARGET>.
+    #[arg(long, value_name = "KEY", conflicts_with = "target_file")]
+    pub target_key: Option<String>,
+    /// Copy to the key derived from this file name/path, instead of <TARGET>.
+    #[arg(long, value_name = "PATH")]
+    pub target_file: Option<PathBuf>,
     /// Keep the target's destinations and add the missing ones from the source.
     #[arg(long, conflicts_with = "force")]
     pub merge: bool,
@@ -104,13 +146,88 @@ pub struct CloneArgs {
     #[arg(long)]
     pub force: bool,
     #[command(flatten)]
-    pub normalization: NormalizationArgs,
-    /// Show the keys and resulting destinations without writing.
+    pub strip: StripArgs,
+    /// Show the keys and resulting destinations without writing or prompting.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Print path and key resolution diagnostics to standard error.
     #[arg(long)]
     pub debug: bool,
+}
+
+impl CloneArgs {
+    /// The source and target inputs. Positionals are assigned here rather than by clap, so that
+    /// the only positional is the target when a flag already names the source.
+    pub fn inputs(&self) -> Result<(Input<'_>, Input<'_>), clap::Error> {
+        let mut positionals = [&self.source, &self.target]
+            .into_iter()
+            .filter_map(Option::as_deref);
+        let source = match (&self.source_key, &self.source_file) {
+            (Some(key), _) => Some(Input::Key(key)),
+            (None, Some(file)) => Some(Input::File(file)),
+            (None, None) => positionals.next().map(Input::Positional),
+        };
+        let target = match (&self.target_key, &self.target_file) {
+            (Some(key), _) => Some(Input::Key(key)),
+            (None, Some(file)) => Some(Input::File(file)),
+            (None, None) => positionals.next().map(Input::Positional),
+        };
+        let error = |kind, message: &str| clap::Error::raw(kind, format!("{message}\n"));
+        if positionals.next().is_some() {
+            return Err(error(
+                ErrorKind::ArgumentConflict,
+                "a positional <SOURCE> or <TARGET> cannot be used with the --source-key, \
+                 --source-file, --target-key or --target-file that replaces it",
+            ));
+        }
+        match (source, target) {
+            (Some(source), Some(target)) => Ok((source, target)),
+            (None, _) => Err(error(
+                ErrorKind::MissingRequiredArgument,
+                "a source is required: <SOURCE>, --source-key or --source-file",
+            )),
+            (_, None) => Err(error(
+                ErrorKind::MissingRequiredArgument,
+                "a target is required: <TARGET>, --target-key or --target-file",
+            )),
+        }
+    }
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("project").required(true).args(["input", "key", "file"])))]
+pub struct ForgetArgs {
+    /// Project key, or a file name/path it is derived from.
+    #[arg(value_name = "KEY")]
+    pub input: Option<String>,
+    /// Forget exactly this project key.
+    #[arg(long)]
+    pub key: Option<String>,
+    /// Forget the project derived from this file name/path, which does not need to exist.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Forget only this destination.
+    #[arg(long, value_name = "DIR")]
+    pub target: Option<PathBuf>,
+    /// Remove without asking for confirmation.
+    #[arg(short, long)]
+    pub yes: bool,
+    /// Do not print what was removed; requires --yes (-y).
+    #[arg(short, long, requires = "yes")]
+    pub quiet: bool,
+    #[command(flatten)]
+    pub strip: StripArgs,
+}
+
+impl ForgetArgs {
+    pub fn project(&self) -> Input<'_> {
+        match (&self.key, &self.file) {
+            (Some(key), _) => Input::Key(key),
+            (None, Some(file)) => Input::File(file),
+            // The "project" group guarantees that one of the three is present.
+            (None, None) => Input::Positional(self.input.as_deref().unwrap_or_default()),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -164,15 +281,13 @@ pub enum Commands {
     /// Copy a project's destinations to another project.
     ///
     /// The copy is an independent snapshot, not an alias: later changes to the source project
-    /// do not propagate to the target.
+    /// do not propagate to the target. A positional argument without a path separator that is
+    /// normalized into a different key asks for [y/N] confirmation.
     Clone(CloneArgs),
     /// Forget a project or one of its destinations.
-    Forget {
-        /// Project key, or a file name/path it is derived from.
-        key: String,
-        #[arg(long, value_name = "DIR")]
-        target: Option<PathBuf>,
-    },
+    ///
+    /// Lists what would be removed and asks for confirmation unless --yes (-y) is passed.
+    Forget(ForgetArgs),
     #[cfg(windows)]
     /// Install Windows Explorer context-menu entries for the current user.
     InstallMenu {
