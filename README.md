@@ -227,12 +227,46 @@ bash -euo pipefail <<'EOF'
 [ -z "$(git status --porcelain)" ] || { echo "Working tree is not clean." >&2; exit 1; }
 git pull --ff-only origin main
 
-printf 'Version (X.Y.Z): '
+cur="$(awk '
+  /^\[/ { in_pkg = ($0 ~ /^\[package\][[:space:]]*$/) }
+  in_pkg && /^version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+    line = $0
+    sub(/^version[[:space:]]*=[[:space:]]*"/, "", line)
+    sub(/".*$/, "", line)
+    print line
+    found = 1
+    exit
+  }
+  in_pkg && raw == "" && /^version([[:space:]]*=|\.)/ {
+    raw = $0
+    sub(/\r$/, "", raw)
+  }
+  END {
+    if (!found) {
+      if (raw != "") print "Unsupported version line: " raw > "/dev/stderr"
+      exit 1
+    }
+  }
+' Cargo.toml)" || { echo "Could not read [package] version from Cargo.toml." >&2; exit 1; }
+
+if [[ "$cur" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((10#${BASH_REMATCH[3]} + 1))"
+  printf 'Version (current: %s, leave empty for %s): ' "$cur" "$next"
+else
+  next=""
+  printf 'Could not deduce next version from "%s".\n' "$cur" >&2
+  printf 'Version (current: %s, enter X.Y.Z): ' "$cur"
+fi
 read -r v </dev/tty
-[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $v" >&2; exit 1; }
+v="${v#"${v%%[![:space:]]*}"}"
+v="${v%"${v##*[![:space:]]}"}"
+v="${v:-$next}"
+[ -n "$v" ] || { echo "No version entered." >&2; exit 1; }
+[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $v (expected X.Y.Z)" >&2; exit 1; }
+[ "$v" != "$cur" ] || { echo "Cargo.toml is already at version $v." >&2; exit 1; }
 [ -z "$(git tag -l "v$v")" ] || { echo "Tag v$v already exists locally." >&2; exit 1; }
 
-printf 'Release v%s on main? [y/N]: ' "$v"
+printf 'Release v%s (from %s) on main? [y/N]: ' "$v" "$cur"
 read -r ok </dev/tty
 [[ "$ok" =~ ^[yY]$ ]] || { echo "Aborted."; exit 1; }
 
@@ -240,7 +274,10 @@ tmp="$(mktemp ./Cargo.toml.XXXXXX)"
 trap 'rm -f "$tmp"' EXIT
 awk -v v="$v" '
   /^\[/ { in_pkg = ($0 ~ /^\[package\][[:space:]]*$/) }
-  in_pkg && !done && /^version[[:space:]]*=/ { $0 = "version = \"" v "\""; done = 1 }
+  in_pkg && !done && /^version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+    sub(/"[^"]*"/, "\"" v "\"")
+    done = 1
+  }
   { print }
   END { if (!done) exit 1 }
 ' Cargo.toml >"$tmp"
@@ -272,18 +309,39 @@ EOF
     git pull --ff-only origin main
     if ($LASTEXITCODE -ne 0) { throw 'git pull failed.' }
 
-    $v = (Read-Host 'Version (X.Y.Z)').Trim()
-    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $v (expected X.Y.Z)" }
-    if (git tag -l "v$v") { throw "Tag v$v already exists locally." }
-
-    $ok = Read-Host "Release v$v on main? [y/N]"
-    if ($ok -notmatch '^[yY]$') { Write-Host 'Aborted.'; return }
-
     $cargoToml = (Resolve-Path 'Cargo.toml').ProviderPath
     $toml = [System.IO.File]::ReadAllText($cargoToml)
-    $rx = [regex]'(?m)(^\[package\][ \t]*\r?\n(?:^(?!\[).*\r?\n)*?^version[ \t]*=[ \t]*")[^"]+(")'
-    if (-not $rx.IsMatch($toml)) { throw 'Could not find [package] version in Cargo.toml.' }
-    $updated = $rx.Replace($toml, "`${1}$v`${2}", 1)
+    $rx = [regex]'(?m)(^\[package\][ \t]*\r?\n(?:^(?!\[).*\r?\n)*?^version[ \t]*=[ \t]*")([^"]+)(")'
+    $m = $rx.Match($toml)
+    if (-not $m.Success) {
+        $rawRx = [regex]'(?m)^\[package\][ \t]*\r?\n(?:^(?!\[).*\r?\n)*?(^version(?:[ \t]*=|\.).*)'
+        $rm = $rawRx.Match($toml)
+        if ($rm.Success) {
+            throw "Unsupported version line in [package]: $($rm.Groups[1].Value.TrimEnd("`r"))"
+        }
+        throw 'Could not find [package] version in Cargo.toml.'
+    }
+    $cur = $m.Groups[2].Value
+    $next = $null
+    if ($cur -match '^(\d+)\.(\d+)\.(\d+)$') {
+        $next = '{0}.{1}.{2}' -f [int]$Matches[1], [int]$Matches[2], ([int]$Matches[3] + 1)
+        $raw = Read-Host "Version (current: $cur, leave empty for $next)"
+    } else {
+        Write-Warning "Could not deduce next version from '$cur'."
+        $raw = Read-Host "Version (current: $cur, enter X.Y.Z)"
+    }
+    if ($null -eq $raw) { throw 'Aborted (no input).' }
+    $inputVer = $raw.Trim()
+    $v = if ([string]::IsNullOrEmpty($inputVer)) { $next } else { $inputVer }
+    if ([string]::IsNullOrEmpty($v)) { throw 'No version entered.' }
+    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $v (expected X.Y.Z)" }
+    if ($v -eq $cur) { throw "Cargo.toml is already at version $v." }
+    if (git tag -l "v$v") { throw "Tag v$v already exists locally." }
+
+    $ok = Read-Host "Release v$v (from $cur) on main? [y/N]"
+    if ($ok -notmatch '^[yY]$') { Write-Host 'Aborted.'; return }
+
+    $updated = $rx.Replace($toml, "`${1}$v`${3}", 1)
     if ($updated -eq $toml) { throw "Cargo.toml is already at version $v." }
     [System.IO.File]::WriteAllText($cargoToml, $updated, [System.Text.UTF8Encoding]::new($false))
 
