@@ -217,6 +217,93 @@ cargo install --path .
 
 ### Releasing
 
+#### Interactive (one step)
+
+**Bash / Zsh (Linux, WSL, macOS):**
+
+```bash
+bash -euo pipefail <<'EOF'
+[ "$(git branch --show-current)" = "main" ] || { echo "Switch to main first." >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || { echo "Working tree is not clean." >&2; exit 1; }
+git pull --ff-only origin main
+
+printf 'Version (X.Y.Z): '
+read -r v </dev/tty
+[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $v" >&2; exit 1; }
+[ -z "$(git tag -l "v$v")" ] || { echo "Tag v$v already exists locally." >&2; exit 1; }
+
+printf 'Release v%s on main? [y/N]: ' "$v"
+read -r ok </dev/tty
+[[ "$ok" =~ ^[yY]$ ]] || { echo "Aborted."; exit 1; }
+
+tmp="$(mktemp ./Cargo.toml.XXXXXX)"
+trap 'rm -f "$tmp"' EXIT
+awk -v v="$v" '
+  /^\[/ { in_pkg = ($0 ~ /^\[package\][[:space:]]*$/) }
+  in_pkg && !done && /^version[[:space:]]*=/ { $0 = "version = \"" v "\""; done = 1 }
+  { print }
+  END { if (!done) exit 1 }
+' Cargo.toml >"$tmp"
+cat "$tmp" > Cargo.toml
+rm -f "$tmp"
+
+if git diff --quiet Cargo.toml; then
+  echo "Cargo.toml is already at version $v." >&2
+  exit 1
+fi
+
+cargo check
+git add Cargo.toml Cargo.lock
+git commit -m "chore(release): bump version to $v"
+git push origin main
+git tag "v$v"
+git push origin "v$v"
+EOF
+```
+
+**PowerShell (`pwsh`):**
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    if ((git branch --show-current) -ne 'main') { throw 'Switch to main first.' }
+    if (git status --porcelain) { throw 'Working tree is not clean.' }
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'git pull failed.' }
+
+    $v = (Read-Host 'Version (X.Y.Z)').Trim()
+    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $v (expected X.Y.Z)" }
+    if (git tag -l "v$v") { throw "Tag v$v already exists locally." }
+
+    $ok = Read-Host "Release v$v on main? [y/N]"
+    if ($ok -notmatch '^[yY]$') { Write-Host 'Aborted.'; return }
+
+    $cargoToml = (Resolve-Path 'Cargo.toml').ProviderPath
+    $toml = [System.IO.File]::ReadAllText($cargoToml)
+    $rx = [regex]'(?m)(^\[package\][ \t]*\r?\n(?:^(?!\[).*\r?\n)*?^version[ \t]*=[ \t]*")[^"]+(")'
+    if (-not $rx.IsMatch($toml)) { throw 'Could not find [package] version in Cargo.toml.' }
+    $updated = $rx.Replace($toml, "`${1}$v`${2}", 1)
+    if ($updated -eq $toml) { throw "Cargo.toml is already at version $v." }
+    [System.IO.File]::WriteAllText($cargoToml, $updated, [System.Text.UTF8Encoding]::new($false))
+
+    cargo check
+    if ($LASTEXITCODE -ne 0) { throw 'cargo check failed.' }
+    git add Cargo.toml Cargo.lock
+    if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
+    git commit -m "chore(release): bump version to $v"
+    if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
+    git push origin main
+    if ($LASTEXITCODE -ne 0) { throw 'git push main failed.' }
+    git tag "v$v"
+    if ($LASTEXITCODE -ne 0) { throw 'git tag failed.' }
+    git push origin "v$v"
+    if ($LASTEXITCODE -ne 0) { throw 'git push tag failed.' }
+}
+```
+
+#### Manual
+
 1. Bump `version` in `Cargo.toml`, sync `Cargo.lock` with `cargo check`, commit both files, and push to `main`:
 
 ```bash
