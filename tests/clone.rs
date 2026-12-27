@@ -254,7 +254,9 @@ fn clone_rejects_conflicting_missing_and_unmatched_flags() {
     ] {
         sandbox.fails(&[&["clone"], args].concat(), "cannot be used");
     }
-    sandbox.fails(&["clone"], "a source is required");
+    sandbox.fails(&["clone"], "error: a source is required");
+    sandbox.fails(&["clone"], "Usage: fcp clone [OPTIONS] [SOURCE] [TARGET]");
+    assert_eq!(sandbox.run(&["clone"]).status.code(), Some(2));
     sandbox.fails(&["clone", "--target-key", "x"], "a source is required");
     sandbox.fails(&["clone", "--source-key", "app"], "a target is required");
     sandbox.fails(
@@ -275,11 +277,11 @@ fn clone_rejects_conflicting_missing_and_unmatched_flags() {
 #[test]
 fn clone_requires_confirmation_for_ambiguous_positionals() {
     let sandbox = Sandbox::new("ambiguous");
-    fs::write(sandbox.0.join("release-2026-12-05"), b"").unwrap();
     for (args, hint) in [
         (["app.v9", "copy"], "--source-key <KEY> or --source-file"),
         (["other", "new.v3"], "--target-key <KEY> or --target-file"),
-        (["app", "release-2026-12-05"], "gives 'release'"),
+        (["app-2026-12-05", "copy"], "gives 'app'"),
+        (["app-2026-12-05.zip", "copy"], "gives 'app'"),
     ] {
         sandbox.fails(&["clone", args[0], args[1]], hint);
         sandbox.fails(&["clone", args[0], args[1]], "interactive terminal");
@@ -291,8 +293,71 @@ fn clone_requires_confirmation_for_ambiguous_positionals() {
         );
         sandbox.assert_untouched();
     }
+    // Without a file or an extension, a new target is a literal key.
+    let (stdout, stderr) = sandbox.ok(&["clone", "app", "release-2026-12-05", "-n"]);
+    assert!(
+        stdout.contains("Target key: release-2026-12-05\n"),
+        "{stdout}"
+    );
+    assert_eq!(stderr, "");
     // A refusal about a derived key explains where the key came from.
     sandbox.fails(&["clone", "other", "app.v9"], "gives 'app'");
+}
+
+#[test]
+fn clone_reads_existing_files_without_confirmation() {
+    let sandbox = Sandbox::new("existing-file");
+    for file in [
+        "app-2026-12-05.zip",
+        "release-2026-12-05",
+        "other-2026-12-05.zip",
+        "app.v2",
+    ] {
+        fs::write(sandbox.0.join(file), b"").unwrap();
+    }
+    let notice = |side: &str, input: &str, key: &str| {
+        format!(
+            "[EXISTING FILE] {side} '{input}' is a file in the current directory, so it was read \
+             as a file name, giving '{key}'. Use --{}-key <KEY> to give a literal key instead.\n",
+            side.to_lowercase()
+        )
+    };
+    let source = notice("Source", "app-2026-12-05.zip", "app");
+
+    let (stdout, stderr) = sandbox.ok(&["clone", "app-2026-12-05.zip", "copy", "-n"]);
+    assert!(
+        stdout.lines().all(|line| line.starts_with("[DRY RUN] ")),
+        "{stdout}"
+    );
+    assert_eq!(stderr, source);
+
+    let (stdout, stderr) = sandbox.ok(&["clone", "app", "app-2026-12-05.zip"]);
+    assert!(stdout.starts_with("[SAME KEY / SKIPPED]"), "{stdout}");
+    assert_eq!(stderr, notice("Target", "app-2026-12-05.zip", "app"));
+
+    let refused = notice("Target", "other-2026-12-05.zip", "other");
+    sandbox.fails(&["clone", "app", "other-2026-12-05.zip"], &refused);
+    sandbox.fails(&["clone", "app", "other-2026-12-05.zip"], "already exists");
+    // The source is reported even if the target cannot be resolved.
+    sandbox.fails(&["clone", "app-2026-12-05.zip", " "], &source);
+
+    // A literal key wins over a file of the same name, on either side.
+    let (_, stderr) = sandbox.ok(&["clone", "app.v2", "app.v2"]);
+    assert_eq!(stderr, "");
+    let (stdout, stderr) = sandbox.ok(&["clone", "app.v2", "dotted", "-n"]);
+    assert!(stdout.contains("Source key: app.v2\n"), "{stdout}");
+    assert_eq!(stderr, "");
+    // A path needs no notice.
+    let (_, stderr) = sandbox.ok(&["clone", "./app-2026-12-05.zip", "copy", "-n"]);
+    assert_eq!(stderr, "");
+    sandbox.assert_untouched();
+
+    let (stdout, stderr) = sandbox.ok(&["clone", "app-2026-12-05.zip", "copy"]);
+    assert_eq!(stdout, "[CLONED] app -> copy (destinations: 2)\n");
+    assert_eq!(stderr, source);
+    let (stdout, stderr) = sandbox.ok(&["clone", "app", "release-2026-12-05"]);
+    assert_eq!(stdout, "[CLONED] app -> release (destinations: 2)\n");
+    assert_eq!(stderr, notice("Target", "release-2026-12-05", "release"));
 }
 
 #[test]

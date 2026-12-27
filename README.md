@@ -64,7 +64,7 @@ To troubleshoot, add `--debug` to `fcp`, `fcp send`, `fcp paste-remember` or `fc
 
 ### Project keys, file names and cloning
 
-`list`, `forget` and `clone` accept a project key or a file name/path, which does not need to exist. An exact key wins (so `app.v2` works); otherwise the key is derived from the argument using your normalization settings. Note that if there is no `app.v2` project, `app.v2` is read as a file name and matches `app`; `forget` and `clone` point this out, and ask before acting on it (unless `forget` is given `--yes`).
+`list`, `forget` and `clone` accept a project key or a file name/path, which does not need to exist. An exact key wins (so `app.v2` works); otherwise the key is derived from the argument using your normalization settings. Note that if there is no `app.v2` project, `app.v2` is read as a file name and matches `app`; `forget` and `clone` point this out, and ask before acting on it (unless `forget` is given `--yes`, or `clone` finds a [file with that name](#cloning)).
 
 To say exactly what you mean, use these flags instead of the positional argument. A `*-key` flag takes the key literally; a `*-file` flag always derives it from the file name or path.
 
@@ -79,6 +79,8 @@ To say exactly what you mean, use these flags instead of the positional argument
 `fcp clone <source> <target>` copies the source's destinations, including their usage statistics, to the target. It is a one-time independent copy, not an alias: later changes to the source do not propagate. A new positional `<target>` is normalized only if it has a path separator or an extension, or names an existing file; use `--target-key` to set an exact key such as `app.v3`. When one side is given by a flag, the single positional argument is the other side.
 
 `clone` asks for `[y/N]` confirmation when a positional argument without a path separator (`/` or `\`) is normalized into a different key, such as `app.v2` or `app-2026-12-05.zip` becoming `app`. Without an interactive terminal it fails without writing, so scripts should use the flags above. `--dry-run` (`-n`) never prompts and prints the warning to `stderr`. Nothing is asked when source and target are the same project, since nothing would be written.
+
+If such an argument names an existing file in the current directory (e.g., after tab completion), `clone` reads it as a file without asking, even without a terminal, and reports the derived key on `stderr`; use `--source-key` or `--target-key` to give a literal key instead. A learned key still wins over a file of the same name.
 
 An existing target is left alone unless you pass `--merge` (add the missing destinations) or `--force` (replace them all). `clone` also supports `--debug` and the normalization flags below.
 

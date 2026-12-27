@@ -1,7 +1,7 @@
 use crate::config::NormalizerConfig;
 #[cfg(windows)]
 use clap::ValueEnum;
-use clap::{ArgGroup, Args, Parser, Subcommand, error::ErrorKind};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -116,15 +116,17 @@ pub struct CloneArgs {
     /// Project key to copy from, or a file name/path it is derived from.
     ///
     /// An exact key wins; otherwise the key is derived from the value. Deriving a different key
-    /// from a value without a path separator asks for confirmation.
+    /// from a value without a path separator asks for confirmation, unless it names an existing
+    /// file in the current directory, which is only reported.
     #[arg(value_name = "SOURCE")]
     pub source: Option<String>,
     /// Project key to copy to, or a file name/path to derive it from.
     ///
     /// An existing key is used as is. Otherwise, a value with a path separator or an extension,
     /// or naming an existing file, is normalized; without a path separator, a normalization that
-    /// changes the value asks for confirmation. With --source-key or --source-file, the only
-    /// positional value is the target.
+    /// changes the value asks for confirmation, unless it names an existing file in the current
+    /// directory, which is only reported. With --source-key or --source-file, the only positional
+    /// value is the target.
     #[arg(value_name = "TARGET")]
     pub target: Option<String>,
     /// Copy from exactly this project key, instead of <SOURCE>.
@@ -172,9 +174,8 @@ impl CloneArgs {
             (None, Some(file)) => Some(Input::File(file)),
             (None, None) => positionals.next().map(Input::Positional),
         };
-        let error = |kind, message: &str| clap::Error::raw(kind, format!("{message}\n"));
         if positionals.next().is_some() {
-            return Err(error(
+            return Err(clone_error(
                 ErrorKind::ArgumentConflict,
                 "a positional <SOURCE> or <TARGET> cannot be used with the --source-key, \
                  --source-file, --target-key or --target-file that replaces it",
@@ -182,16 +183,33 @@ impl CloneArgs {
         }
         match (source, target) {
             (Some(source), Some(target)) => Ok((source, target)),
-            (None, _) => Err(error(
+            (None, _) => Err(clone_error(
                 ErrorKind::MissingRequiredArgument,
                 "a source is required: <SOURCE>, --source-key or --source-file",
             )),
-            (_, None) => Err(error(
+            (_, None) => Err(clone_error(
                 ErrorKind::MissingRequiredArgument,
                 "a target is required: <TARGET>, --target-key or --target-file",
             )),
         }
     }
+}
+
+/// A usage error reported like clap's own, with the usage of `clone` under the invoked name.
+fn clone_error(kind: ErrorKind, message: &str) -> clap::Error {
+    let mut cli = Cli::command();
+    let program = std::env::args_os().next();
+    if let Some(name) = program
+        .as_deref()
+        .and_then(|path| Path::new(path).file_name())
+    {
+        cli = cli.bin_name(name.to_string_lossy().into_owned());
+    }
+    // Building gives the subcommand its full name for the usage line.
+    cli.build();
+    cli.find_subcommand_mut("clone")
+        .expect("clone is a subcommand")
+        .error(kind, message)
 }
 
 #[derive(Args)]
@@ -282,7 +300,8 @@ pub enum Commands {
     ///
     /// The copy is an independent snapshot, not an alias: later changes to the source project
     /// do not propagate to the target. A positional argument without a path separator that is
-    /// normalized into a different key asks for [y/N] confirmation.
+    /// normalized into a different key asks for [y/N] confirmation, unless it names an existing
+    /// file in the current directory, which is only reported.
     Clone(CloneArgs),
     /// Forget a project or one of its destinations.
     ///

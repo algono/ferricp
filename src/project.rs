@@ -29,7 +29,7 @@ struct Resolved {
     key: String,
     origin: &'static str,
     /// Why the user may have meant another key, if so.
-    ambiguity: Option<String>,
+    caveat: Option<Caveat>,
 }
 
 impl Resolved {
@@ -37,9 +37,36 @@ impl Resolved {
         Self {
             key,
             origin,
-            ambiguity: None,
+            caveat: None,
         }
     }
+}
+
+/// What to tell the user about a key that was derived from a positional `clone` argument.
+enum Caveat {
+    /// Nothing says that the value is a file, so it needs confirmation.
+    Ambiguous(String),
+    /// The value names a file in the current directory, so it only needs to be reported.
+    ExistingFile(String),
+}
+
+fn caveat(side: &str, input: &str, key: &str) -> Option<Caveat> {
+    if !is_ambiguous(input, key) {
+        return None;
+    }
+    let flag = side.to_ascii_lowercase();
+    // An ambiguous value has no separator, so this only looks in the current directory.
+    Some(if Path::new(input).is_file() {
+        Caveat::ExistingFile(format!(
+            "[EXISTING FILE] {side} '{input}' is a file in the current directory, so it was read \
+             as a file name, giving '{key}'. Use --{flag}-key <KEY> to give a literal key instead."
+        ))
+    } else {
+        Caveat::Ambiguous(format!(
+            "[AMBIGUOUS] {side} '{input}' is not a learned key; read as a file name it gives \
+             '{key}'. Use --{flag}-key <KEY> or --{flag}-file <PATH> to be explicit."
+        ))
+    })
 }
 
 /// Whether deriving `key` from the positional `input` may not be what the user meant: it changed
@@ -74,16 +101,11 @@ fn resolve_source(routes: &Routes, input: Input, config: &NormalizerConfig) -> R
             if key == input {
                 return Ok(Resolved::new(key, "positional, literal match"));
             }
-            let ambiguity = is_ambiguous(input, &key).then(|| {
-                format!(
-                    "[AMBIGUOUS] Source '{input}' is not a learned key; read as a file name it \
-                     gives '{key}'. Use --source-key <KEY> or --source-file <PATH> to be explicit."
-                )
-            });
+            let caveat = caveat("Source", input, &key);
             Ok(Resolved {
                 key,
                 origin: "positional, normalized from input path",
-                ambiguity,
+                caveat,
             })
         }
     }
@@ -107,16 +129,11 @@ fn resolve_target(routes: &Routes, input: Input, config: &NormalizerConfig) -> R
                 return Ok(Resolved::new(key, "positional, literal key"));
             }
             let key = normalizer::key(path, config, None)?;
-            let ambiguity = is_ambiguous(input, &key).then(|| {
-                format!(
-                    "[AMBIGUOUS] Target '{input}' is not a learned key; read as a file name it \
-                     gives '{key}'. Use --target-key <KEY> or --target-file <PATH> to be explicit."
-                )
-            });
+            let caveat = caveat("Target", input, &key);
             Ok(Resolved {
                 key,
                 origin: "positional, normalized from input path",
-                ambiguity,
+                caveat,
             })
         }
     }
@@ -210,13 +227,23 @@ pub fn clone(
     if args.debug {
         debug_resolution("source", source_input, &source);
     }
+    // Reported as soon as it is resolved, so that no later skip or refusal can hide it.
+    if let Some(Caveat::ExistingFile(notice)) = &source.caveat {
+        writeln!(prompt.err, "{notice}")?;
+    }
     let target = resolve_target(&routes, target_input, &config)?;
     if args.debug {
         debug_resolution("target", target_input, &target);
     }
-    let ambiguities: Vec<String> = [source.ambiguity, target.ambiguity]
+    if let Some(Caveat::ExistingFile(notice)) = &target.caveat {
+        writeln!(prompt.err, "{notice}")?;
+    }
+    let ambiguities: Vec<String> = [source.caveat, target.caveat]
         .into_iter()
-        .flatten()
+        .filter_map(|caveat| match caveat {
+            Some(Caveat::Ambiguous(explanation)) => Some(explanation),
+            _ => None,
+        })
         .collect();
     let (source, target) = (source.key, target.key);
     let planned = apply(&mut routes, args, &source, &target);
@@ -538,7 +565,18 @@ mod tests {
         }
     }
 
-    fn sandbox(name: &str) -> (PathBuf, Store) {
+    /// A temporary directory, removed on drop so that failed assertions do not leak it.
+    struct TempDir {
+        dir: PathBuf,
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn sandbox(name: &str) -> (TempDir, Store) {
         let dir = std::env::temp_dir().join(format!(
             "ferricp-prompt-{name}-{}-{}",
             std::process::id(),
@@ -548,10 +586,11 @@ mod tests {
                 .as_nanos()
         ));
         let store = Store::for_test(dir.clone());
+        let guard = TempDir { dir };
         store
             .update(|routes| store::remember(routes, "app", Path::new("one"), false))
             .unwrap();
-        (dir, store)
+        (guard, store)
     }
 
     /// Runs `clone` or `forget` at an interactive prompt, returning the diagnostics.
@@ -582,7 +621,7 @@ mod tests {
 
     #[test]
     fn declining_leaves_routes_untouched() {
-        let (dir, store) = sandbox("decline");
+        let (_dir, store) = sandbox("decline");
         let original = fs::read(store.path()).unwrap();
         for args in [
             &["fcp", "forget", "app"][..],
@@ -596,12 +635,11 @@ mod tests {
                 assert_eq!(fs::read(store.path()).unwrap(), original);
             }
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn accepting_applies_the_listed_change() {
-        let (dir, store) = sandbox("accept");
+        let (_dir, store) = sandbox("accept");
         let (result, err) = interact(&store, &["fcp", "clone", "app.v9", "copy"], "y\n", || {});
         result.unwrap();
         assert!(err.contains("Clone 'app' into 'copy'? [y/N]"), "{err}");
@@ -618,12 +656,11 @@ mod tests {
         }
         let routes = store.read().unwrap();
         assert_eq!(routes.projects.keys().collect::<Vec<_>>(), ["copy"]);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn changes_made_while_prompting_are_not_overwritten() {
-        let (dir, store) = sandbox("concurrent");
+        let (_dir, store) = sandbox("concurrent");
         // Updating from inside the prompt would deadlock if the lock were held.
         let (result, _) = interact(&store, &["fcp", "forget", "app"], "y\n", || {
             store
@@ -659,6 +696,5 @@ mod tests {
         result.unwrap();
         assert!(err.contains("Nothing matched"), "{err}");
         assert!(!err.contains("[FORGOT]"), "{err}");
-        fs::remove_dir_all(dir).unwrap();
     }
 }
