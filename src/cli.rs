@@ -82,7 +82,7 @@ pub struct SendArgs {
     pub dry_run: bool,
     #[arg(long, hide = true)]
     pub pause_on_exit: bool,
-    /// Print progress and replacement diagnostics to standard error.
+    /// Print path, routing, progress and replacement diagnostics to standard error.
     #[arg(long)]
     pub debug: bool,
 }
@@ -106,7 +106,7 @@ pub enum Commands {
         normalization: NormalizationArgs,
         #[arg(long, hide = true)]
         pause_on_exit: bool,
-        /// Print replacement diagnostics to standard error.
+        /// Print path, routing, progress and replacement diagnostics to standard error.
         #[arg(long)]
         debug: bool,
     },

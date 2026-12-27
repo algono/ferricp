@@ -12,11 +12,16 @@
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
 
       # Updated automatically by .github/workflows/release.yml
+      # An empty hash (no release asset yet) disables that binary package.
       releaseVersion = "0.3.0";
       binaryAssets = {
         x86_64-linux = {
           url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-x86_64.tar.gz";
           hash = "sha256-WrXsi0XxnGTNcXLn9L28h8VHfTPwx9jQVw4KRAH3Ha0=";
+        };
+        aarch64-linux = {
+          url = "https://github.com/algono/ferricp/releases/download/v${releaseVersion}/ferricp-${releaseVersion}-linux-aarch64.tar.gz";
+          hash = "";
         };
       };
     in
@@ -38,7 +43,7 @@
             inherit meta;
           };
 
-          binaryPackages = pkgs.lib.optionalAttrs (builtins.hasAttr system binaryAssets) {
+          binaryPackages = pkgs.lib.optionalAttrs (builtins.hasAttr system binaryAssets && binaryAssets.${system}.hash != "") {
             binary = pkgs.stdenvNoCC.mkDerivation {
               pname = "ferricp";
               version = releaseVersion;

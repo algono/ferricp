@@ -99,6 +99,9 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             ..
         }) => {
             let target = std::path::absolute(target_dir)?;
+            if debug {
+                debug_paths(&store)?;
+            }
             let files = platform::clipboard_files()?;
             if files.is_empty() {
                 bail!("The clipboard contains no files");
@@ -108,6 +111,9 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
                 let result = (|| -> Result<()> {
                     validate_source(&path)?;
                     let key = normalizer::key(&path, &normalizer, normalization.key.as_deref())?;
+                    if debug {
+                        eprintln!("[debug send] source={} key={key}", path.display());
+                    }
                     match copier::copy(&path, &target, debug)? {
                         CopyOutcome::Offline => status.warnings = true,
                         CopyOutcome::Copied | CopyOutcome::SameFile => {
@@ -176,6 +182,15 @@ fn validate_source(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn debug_paths(store: &Store) -> Result<()> {
+    eprintln!(
+        "[debug paths] config={} routes={}",
+        config::config_path()?.display(),
+        store.path().display()
+    );
+    Ok(())
+}
+
 fn send(
     args: SendArgs,
     config: &config::NormalizerConfig,
@@ -188,6 +203,9 @@ fn send(
         .map(std::path::absolute)
         .collect::<io::Result<_>>()?;
     let normalizer = args.normalization.apply(config.clone());
+    if args.debug {
+        debug_paths(store)?;
+    }
     if let Some(file) = &args.file {
         send_one(file, &targets, &args, &normalizer, store, status)?;
     } else if !io::stdin().is_terminal() {
@@ -242,6 +260,13 @@ fn send_one(
             destinations(routes, &key)
         })?
     };
+    if args.debug {
+        eprintln!(
+            "[debug send] source={} key={key} destinations={}",
+            path.display(),
+            targets.len()
+        );
+    }
     if args.dry_run {
         println!("[DRY RUN] Key: {key}");
         if targets.is_empty() {

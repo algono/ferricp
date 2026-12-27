@@ -52,6 +52,8 @@ fcp forget my-project
 Piped input expects one file path per line; directories are rejected. Each accessible target receives an atomic replacement, and unreachable targets are skipped with a warning.
 Dry-run (`-n`) supports the same input, normalization and destination options, includes global targets, and reports when none match. It does not create configuration, lock or route files, update routes, or copy files.
 
+To troubleshoot, add `--debug` to `fcp`, `fcp send` or `fcp paste-remember`. It prints to `stderr` the configuration and route paths, project keys, why a destination is unavailable, temporary and final file paths, the progress decision and, on Windows, replacement retries.
+
 ### Configuration & normalization
 
 Configuration is created at `<config_dir>/ferricp/config.toml`:
@@ -165,10 +167,10 @@ Download the latest Windows archive from [GitHub Releases](https://github.com/al
 
 #### Using Nix (Flakes)
 
-If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux`, the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). On `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
+If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux` and `aarch64-linux` (e.g., Raspberry Pi 5 with a 64-bit OS), the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). The `aarch64-linux` binary starts with the first release after v0.3.0; until then, and on `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
 
 ```bash
-# Install into your user profile (prebuilt binary on x86_64-linux)
+# Install into your user profile (prebuilt binary on Linux)
 nix profile add github:algono/ferricp
 
 # Or run directly without installing
@@ -187,15 +189,15 @@ nix profile upgrade ferricp
 
 #### Manual install
 
-On `x86_64` Linux (and WSL), download `ferricp-<version>-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/algono/ferricp/releases) and extract `ferricp` and `fcp` (located at the archive root alongside the license files) into a directory on your `PATH` (e.g., `~/.local/bin` or `/usr/local/bin`):
+On Linux (and WSL), download `ferricp-<version>-linux-<arch>.tar.gz` from [GitHub Releases](https://github.com/algono/ferricp/releases), where `<arch>` is `x86_64` or `aarch64` (Raspberry Pi 5 with a 64-bit OS; available after v0.3.0), and extract `ferricp` and `fcp` (located at the archive root alongside the license files) into a directory on your `PATH` (e.g., `~/.local/bin` or `/usr/local/bin`):
 
 ```bash
 mkdir -p ~/.local/bin
-tar -xzf ferricp-<version>-linux-x86_64.tar.gz -C ~/.local/bin ferricp fcp
+tar -xzf ferricp-<version>-linux-<arch>.tar.gz -C ~/.local/bin ferricp fcp
 chmod +x ~/.local/bin/ferricp ~/.local/bin/fcp
 ```
 
-The Linux release binary is statically linked against `musl`, so it works across distributions without extra runtime libraries. For other Linux architectures or macOS, install via Nix or Cargo.
+The Linux release binaries are statically linked against `musl`, so they work across distributions without extra runtime libraries. For other Linux architectures or macOS, install via Nix or Cargo.
 
 ### From source (Cargo)
 
@@ -230,7 +232,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The workflow builds and publishes both the Windows `x86_64` ZIP (`ferricp-<version>-windows-x86_64.zip`) and the static Linux `x86_64` tarball (`ferricp-<version>-linux-x86_64.tar.gz`, compiled with `musl`), along with their `.sha256` checksum files. Once published, it automatically updates `releaseVersion` and the `x86_64-linux` SRI hash in `flake.nix` on `main`. `flake.lock` only pins `nixpkgs` and does not need to be updated for releases.
+The workflow builds and publishes both the Windows `x86_64` ZIP (`ferricp-<version>-windows-x86_64.zip`) and the static Linux `x86_64` and `aarch64` tarballs (`ferricp-<version>-linux-<arch>.tar.gz`, compiled with `musl`), along with their `.sha256` checksum files. Once published, it automatically updates `releaseVersion` and both Linux SRI hashes in `flake.nix` on `main` (pull afterwards). `flake.lock` only pins `nixpkgs` and does not need to be updated for releases.
 
 ### Updating your Scoop bucket
 

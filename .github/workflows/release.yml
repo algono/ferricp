@@ -18,7 +18,12 @@ jobs:
             artifact: ferricp-windows
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact: ferricp-linux
+            artifact: ferricp-linux-x86_64
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            artifact: ferricp-linux-aarch64
+            arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +51,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          archive="ferricp-${version}-linux-x86_64.tar.gz"
+          archive="ferricp-${version}-linux-${{ matrix.arch }}.tar.gz"
           mkdir -p dist
           tar -czf "dist/${archive}" -C "target/${{ matrix.target }}/release" ferricp fcp -C "$PWD" LICENSE-MIT LICENSE-APACHE
           sha256sum "dist/${archive}" | awk '{print $1}' | tr -d '\n' > "dist/${archive}.sha256"
@@ -73,18 +78,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
-      - name: Update flake.nix binary version and hash
+      - name: Update flake.nix binary version and hashes
         env:
           VERSION: ${{ github.ref_name }}
+        # Explicit bash adds pipefail, so a failed hash stops the step.
+        shell: bash
         run: |
           version="${VERSION#v}"
-          archive="dist/ferricp-${version}-linux-x86_64.tar.gz"
-          sri_hash="sha256-$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)"
-          VERSION="$version" SRI_HASH="$sri_hash" python3 - <<'PY'
+          sri_hash() {
+            local digest
+            digest="$(openssl dgst -sha256 -binary "dist/ferricp-${version}-linux-$1.tar.gz" | openssl base64 -A)" || return 1
+            echo "sha256-${digest}"
+          }
+          x86_64_hash="$(sri_hash x86_64)"
+          aarch64_hash="$(sri_hash aarch64)"
+          VERSION="$version" X86_64_HASH="$x86_64_hash" AARCH64_HASH="$aarch64_hash" python3 - <<'PY'
           import os, pathlib, re
 
           version = os.environ["VERSION"]
-          sri_hash = os.environ["SRI_HASH"]
+          hashes = {
+              "x86_64-linux": os.environ["X86_64_HASH"],
+              "aarch64-linux": os.environ["AARCH64_HASH"],
+          }
           path = pathlib.Path("flake.nix")
           text = path.read_text()
 
@@ -92,17 +107,18 @@ jobs:
               r'(releaseVersion\s*=\s*")[^"]+(";)',
               lambda m: f"{m.group(1)}{version}{m.group(2)}",
               text,
-              count=1,
           )
-          text, n_hash = re.subn(
-              r'(x86_64-linux\s*=\s*\{(?:[^{}]|\$\{[^}]*\})*?\bhash\s*=\s*")[^"]+(";)',
-              lambda m: f"{m.group(1)}{sri_hash}{m.group(2)}",
-              text,
-              count=1,
-              flags=re.S,
-          )
-          if n_ver != 1 or n_hash != 1:
-              raise SystemExit(f"Expected 1 version and 1 hash update, got {n_ver} and {n_hash}")
+          if n_ver != 1:
+              raise SystemExit(f"Expected 1 version update, got {n_ver}")
+          for system, sri_hash in hashes.items():
+              text, n_hash = re.subn(
+                  rf'({system}\s*=\s*\{{(?:[^{{}}]|\$\{{[^}}]*\}})*?\bhash\s*=\s*")[^"]*(";)',
+                  lambda m: f"{m.group(1)}{sri_hash}{m.group(2)}",
+                  text,
+                  flags=re.S,
+              )
+              if n_hash != 1:
+                  raise SystemExit(f"Expected 1 hash update for {system}, got {n_hash}")
           path.write_text(text)
           PY
           if ! git diff --quiet flake.nix; then

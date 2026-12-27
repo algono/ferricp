@@ -29,14 +29,22 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
 }
 
 pub fn reachable(path: &Path) -> bool {
+    probe(path).is_ok()
+}
+
+/// Checks that `path` is an accessible directory; the error says why it is not.
+fn probe(path: &Path) -> std::result::Result<(), String> {
     let path = path.to_owned();
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = sender.send(fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()));
+        let _ = sender.send(fs::metadata(path).map(|metadata| metadata.is_dir()));
     });
-    receiver
-        .recv_timeout(Duration::from_millis(1500))
-        .unwrap_or(false)
+    match receiver.recv_timeout(PROBE_TIMEOUT) {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("not a directory".to_owned()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!("no response within {PROBE_TIMEOUT:?}")),
+    }
 }
 
 #[cfg(windows)]
@@ -199,6 +207,7 @@ pub enum CopyOutcome {
     Offline,
 }
 
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const BUFFER_SIZE: usize = 128 * 1024;
 const PROGRESS_MIN_BYTES: u64 = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
@@ -335,7 +344,13 @@ fn copy_chunks(
 }
 
 pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
-    if !reachable(target) {
+    if let Err(reason) = probe(target) {
+        if debug {
+            eprintln!(
+                "[debug copy] destination unavailable: {}: {reason}",
+                target.display()
+            );
+        }
         eprintln!("\x1b[33m[OFFLINE / SKIPPED]\x1b[0m {}", target.display());
         return Ok(CopyOutcome::Offline);
     }
@@ -351,6 +366,14 @@ pub fn copy(source: &Path, target: &Path, debug: bool) -> Result<CopyOutcome> {
     let mut temp_name = filename.to_os_string();
     temp_name.push(format!(".{}.ferricp.tmp", std::process::id()));
     let temp: PathBuf = target.join(temp_name);
+    if debug {
+        eprintln!(
+            "[debug copy] source={} temp={} destination={}",
+            source.display(),
+            temp.display(),
+            destination.display()
+        );
+    }
     let mut input =
         fs::File::open(source).with_context(|| format!("Could not open {}", source.display()))?;
     let mut output = OpenOptions::new()
