@@ -111,6 +111,17 @@ impl Store {
         self.write_unlocked(&routes)?;
         Ok(result)
     }
+
+    /// Like `update`, but writes only if `f` succeeds and reports a change.
+    pub fn try_update<T>(&self, f: impl FnOnce(&mut Routes) -> Result<(T, bool)>) -> Result<T> {
+        let _lock = self.lock()?;
+        let mut routes = self.read_unlocked()?;
+        let (result, changed) = f(&mut routes)?;
+        if changed {
+            self.write_unlocked(&routes)?;
+        }
+        Ok(result)
+    }
 }
 
 pub fn remember(routes: &mut Routes, key: &str, path: &Path, used: bool) {

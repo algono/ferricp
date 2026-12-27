@@ -4,6 +4,7 @@ mod copier;
 mod normalizer;
 mod opener;
 mod platform;
+mod project;
 mod store;
 
 use anyhow::{Context, Result, bail};
@@ -80,6 +81,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
     let dry_run = match &cli.command {
         None => cli.send.dry_run,
         Some(Commands::Send(args)) => args.dry_run,
+        Some(Commands::Clone(args)) => args.dry_run,
         _ => false,
     };
     let config = if dry_run {
@@ -129,7 +131,12 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::List { key, check }) => list(&store, key.as_deref(), check),
+        Some(Commands::List { key, check }) => {
+            list(&store, key.as_deref(), &config.normalizer, check)
+        }
+        Some(Commands::Clone(args)) => {
+            project::clone(&args, &config.normalizer, &store, &mut io::stdout())
+        }
         Some(Commands::Completions { .. }) => {
             unreachable!("completions is handled before loading config")
         }
@@ -138,6 +145,15 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
         Some(Commands::Forget { key, target }) => {
             let target = target.map(std::path::absolute).transpose()?;
             store.update(|routes| {
+                let key = match project::find(routes, &key, &config.normalizer) {
+                    Some(found) => {
+                        if found != key {
+                            eprintln!("[FORGET] '{key}' resolved to project '{found}'");
+                        }
+                        found
+                    }
+                    None => key,
+                };
                 if let Some(target) = target {
                     if let Some(targets) = routes.projects.get_mut(&key) {
                         targets.retain(|entry| !copier::paths_equal(&entry.path, &target));
@@ -333,11 +349,17 @@ fn destinations(routes: &Routes, key: &str) -> Vec<PathBuf> {
     result
 }
 
-fn list(store: &Store, key: Option<&str>, check: bool) -> Result<()> {
+fn list(
+    store: &Store,
+    key: Option<&str>,
+    config: &config::NormalizerConfig,
+    check: bool,
+) -> Result<()> {
     let routes = store.read()?;
+    let key = key.map(|key| project::find(&routes, key, config).unwrap_or_else(|| key.to_owned()));
     list_routes(
         &routes,
-        key,
+        key.as_deref(),
         check,
         &mut io::stdout().lock(),
         copier::reachable,

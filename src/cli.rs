@@ -87,6 +87,32 @@ pub struct SendArgs {
     pub debug: bool,
 }
 
+#[derive(Args)]
+pub struct CloneArgs {
+    /// Project key to copy from, or a file name/path it is derived from.
+    pub source: String,
+    /// Project key to copy to, or a file name/path to derive it from.
+    ///
+    /// An existing key is used as is. Otherwise, a value with a path separator or an extension,
+    /// or naming an existing file, is normalized; use --key to keep such a value literal.
+    #[arg(required_unless_present = "key", conflicts_with = "key")]
+    pub target: Option<String>,
+    /// Keep the target's destinations and add the missing ones from the source.
+    #[arg(long, conflicts_with = "force")]
+    pub merge: bool,
+    /// Replace the target's destinations with the source's.
+    #[arg(long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub normalization: NormalizationArgs,
+    /// Show the keys and resulting destinations without writing.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Print path and key resolution diagnostics to standard error.
+    #[arg(long)]
+    pub debug: bool,
+}
+
 #[cfg(windows)]
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Language {
@@ -112,6 +138,7 @@ pub enum Commands {
     },
     /// List learned routes.
     List {
+        /// Project key, or a file name/path it is derived from.
         key: Option<String>,
         /// Check destination availability.
         #[arg(short, long)]
@@ -134,8 +161,14 @@ pub enum Commands {
         #[arg(short, long)]
         open: bool,
     },
+    /// Copy a project's destinations to another project.
+    ///
+    /// The copy is an independent snapshot, not an alias: later changes to the source project
+    /// do not propagate to the target.
+    Clone(CloneArgs),
     /// Forget a project or one of its destinations.
     Forget {
+        /// Project key, or a file name/path it is derived from.
         key: String,
         #[arg(long, value_name = "DIR")]
         target: Option<PathBuf>,

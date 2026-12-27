@@ -36,6 +36,10 @@ fcp list
 fcp list my-project
 fcp list --check
 
+# Copy a project's destinations to another project (see below)
+fcp clone my-project other-project
+fcp clone my-project-2026-12-05.zip other-project --dry-run
+
 # Print or open the resolved routes.json path
 fcp routes
 fcp routes --open
@@ -52,7 +56,15 @@ fcp forget my-project
 Piped input expects one file path per line; directories are rejected. Each accessible target receives an atomic replacement, and unreachable targets are skipped with a warning.
 Dry-run (`-n`) supports the same input, normalization and destination options, includes global targets, and reports when none match. It does not create configuration, lock or route files, update routes, or copy files.
 
-To troubleshoot, add `--debug` to `fcp`, `fcp send` or `fcp paste-remember`. It prints to `stderr` the configuration and route paths, project keys, why a destination is unavailable, temporary and final file paths, the progress decision and, on Windows, replacement retries.
+To troubleshoot, add `--debug` to `fcp`, `fcp send`, `fcp paste-remember` or `fcp clone`. It prints to `stderr` the configuration and route paths, project keys, why a destination is unavailable, temporary and final file paths, the progress decision and, on Windows, replacement retries.
+
+### Project keys, file names and cloning
+
+`list`, `forget` and `clone` accept a project key or a file name/path, which does not need to exist. An exact key wins (so `app.v2` works); otherwise the key is derived from the argument using your normalization settings. Note that if there is no `app.v2` project, `app.v2` is read as a file name and matches `app`; `forget` reports on `stderr` when it uses a derived key.
+
+`fcp clone <source> <target>` copies the source's destinations, including their usage statistics, to the target. It is a one-time independent copy, not an alias: later changes to the source do not propagate. A new `<target>` is normalized only if it has a path separator or an extension, or names an existing file; use `fcp clone <source> --key <name>` to set an exact key such as `app.v3`.
+
+An existing target is left alone unless you pass `--merge` (add the missing destinations) or `--force` (replace them all). `clone` also supports `--dry-run` (`-n`), `--debug` and the normalization flags below.
 
 ### Configuration & normalization
 
@@ -167,7 +179,7 @@ Download the latest Windows archive from [GitHub Releases](https://github.com/al
 
 #### Using Nix (Flakes)
 
-If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux` and `aarch64-linux` (e.g., Raspberry Pi 5 with a 64-bit OS), the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). The `aarch64-linux` binary starts with the first release after v0.3.0; until then, and on `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
+If you use [Nix](https://nixos.org/) with Flakes enabled, you can install `ferricp` directly from this repository. On `x86_64-linux` and `aarch64-linux` (e.g., Raspberry Pi 5 with a 64-bit OS), the default package downloads the prebuilt static binary from GitHub Releases (no Rust toolchain required). The `aarch64-linux` binary starts with the v0.3.1 release; until then, and on `aarch64-darwin`, it falls back to building from source, fetching the Rust toolchain and crate dependencies on the first build.
 
 ```bash
 # Install into your user profile (prebuilt binary on Linux)
@@ -189,7 +201,7 @@ nix profile upgrade ferricp
 
 #### Manual install
 
-On Linux (and WSL), download `ferricp-<version>-linux-<arch>.tar.gz` from [GitHub Releases](https://github.com/algono/ferricp/releases), where `<arch>` is `x86_64` or `aarch64` (Raspberry Pi 5 with a 64-bit OS; available after v0.3.0), and extract `ferricp` and `fcp` (located at the archive root alongside the license files) into a directory on your `PATH` (e.g., `~/.local/bin` or `/usr/local/bin`):
+On Linux (and WSL), download `ferricp-<version>-linux-<arch>.tar.gz` from [GitHub Releases](https://github.com/algono/ferricp/releases), where `<arch>` is `x86_64` or `aarch64` (Raspberry Pi 5 with a 64-bit OS; available starting from v0.3.1), and extract `ferricp` and `fcp` (located at the archive root alongside the license files) into a directory on your `PATH` (e.g., `~/.local/bin` or `/usr/local/bin`):
 
 ```bash
 mkdir -p ~/.local/bin
