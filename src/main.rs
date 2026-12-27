@@ -112,7 +112,7 @@ fn run(cli: Cli, status: &mut Status) -> Result<()> {
                     validate_source(&path)?;
                     let key = normalizer::key(&path, &normalizer, normalization.key.as_deref())?;
                     if debug {
-                        eprintln!("[debug send] source={} key={key}", path.display());
+                        eprintln!("[debug paste-remember] source={} key={key}", path.display());
                     }
                     match copier::copy(&path, &target, debug)? {
                         CopyOutcome::Offline => status.warnings = true,
